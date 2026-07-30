@@ -1,0 +1,6 @@
+/.vs/
+/out/
+/dist/
+/TurboAI.ini
+/TurboAI.log
+*.turboai-*.bak

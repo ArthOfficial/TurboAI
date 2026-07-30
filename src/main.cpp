@@ -1,0 +1,328 @@
+#include "common/Text.h"
+#include "config/ConfigStore.h"
+#include "hotkey/Hotkey.h"
+#include "source/SourceDocument.h"
+
+#include <windows.h>
+#include <windowsx.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <winhttp.h>
+
+#include <atomic>
+#include <fstream>
+#include <mutex>
+#include <thread>
+
+namespace {
+
+const UINT kOverlayHotkeyId = 1001;
+const UINT kSettingsHotkeyId = 1002;
+const UINT kAiComplete = WM_APP + 10;
+const int kAction = 10, kPrompt = 11, kSend = 12, kOpenSettings = 13, kCancel = 14, kStatus = 15;
+const int kApiKey = 20, kModel = 21, kSourcePath = 22, kBrowse = 23, kOverlayKey = 24, kSettingsKey = 25;
+const int kCompatibility = 26, kAutoApply = 27, kSaveSettings = 28;
+
+struct AiResponse {
+    bool ok = false;
+    bool cancelled = false;
+    bool editAction = false;
+    std::string status;
+    std::string source;
+    std::wstring message;
+    std::wstring backupPath;
+};
+
+struct Application {
+    HINSTANCE instance = nullptr;
+    HWND mainWindow = nullptr;
+    HWND overlay = nullptr;
+    HWND settings = nullptr;
+    turboai::AppConfig config;
+    std::wstring iniPath;
+    std::atomic<bool> cancelled{false};
+    std::thread worker;
+};
+
+Application g_app;
+
+std::wstring ModuleDirectory() {
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring result(path);
+    const std::wstring::size_type slash = result.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? L"." : result.substr(0, slash);
+}
+
+std::wstring ControlText(HWND window, int id) {
+    HWND control = GetDlgItem(window, id);
+    const int length = GetWindowTextLengthW(control);
+    std::wstring value(length, L'\0');
+    if (length > 0) GetWindowTextW(control, &value[0], length + 1);
+    return value;
+}
+
+void SetStatus(const std::wstring& message) {
+    if (g_app.overlay) SetWindowTextW(GetDlgItem(g_app.overlay, kStatus), message.c_str());
+}
+
+bool IsEditAction(int action) { return action == 2 || action == 3 || action == 4; }
+
+std::string JsonEscape(const std::string& value) {
+    std::string result;
+    for (std::string::const_iterator it = value.begin(); it != value.end(); ++it) {
+        switch (*it) {
+        case '\\': result += "\\\\"; break;
+        case '"': result += "\\\""; break;
+        case '\n': result += "\\n"; break;
+        case '\r': result += "\\r"; break;
+        case '\t': result += "\\t"; break;
+        default: result += *it; break;
+        }
+    }
+    return result;
+}
+
+bool ReadFileUtf8(const std::wstring& path, std::string& content, std::wstring& error) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) { error = L"Cannot open the selected source file."; return false; }
+    LARGE_INTEGER size = {};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 2 * 1024 * 1024) {
+        CloseHandle(file); error = L"Source file must be between 1 byte and 2 MB."; return false;
+    }
+    content.resize(static_cast<std::size_t>(size.QuadPart));
+    DWORD read = 0;
+    const BOOL ok = ReadFile(file, &content[0], static_cast<DWORD>(content.size()), &read, nullptr);
+    CloseHandle(file);
+    if (!ok || read != content.size()) { error = L"Cannot read the selected source file."; return false; }
+    return true;
+}
+
+bool ExtractString(const std::string& json, const std::string& key, std::string& result) {
+    const std::string marker = "\"" + key + "\"";
+    std::size_t cursor = json.find(marker);
+    if (cursor == std::string::npos) return false;
+    cursor = json.find(':', cursor + marker.size());
+    if (cursor == std::string::npos) return false;
+    cursor = json.find('"', cursor + 1);
+    if (cursor == std::string::npos) return false;
+    ++cursor;
+    result.clear();
+    bool escaped = false;
+    for (; cursor < json.size(); ++cursor) {
+        const char ch = json[cursor];
+        if (!escaped && ch == '"') return true;
+        if (escaped) {
+            if (ch == 'n') result += '\n'; else if (ch == 'r') result += '\r';
+            else if (ch == 't') result += '\t'; else result += ch;
+            escaped = false;
+        } else if (ch == '\\') escaped = true;
+        else result += ch;
+    }
+    return false;
+}
+
+AiResponse CallGemini(const turboai::AppConfig& config, int action, const std::string& source,
+                      const std::string& prompt) {
+    AiResponse result;
+    result.editAction = IsEditAction(action);
+    const char* actions[] = {"Analyze", "Explain", "Fix", "Generate", "Improve", "Ask AI"};
+    const std::string instruction = config.turboCompatibility
+        ? "You are TurboAI. Return classic Turbo C++ compatible code only: no C++11 syntax, modern STL, or unsupported headers. "
+        : "You are TurboAI. Return compatible C++ code.";
+    const std::string request = "{\"systemInstruction\":{\"parts\":[{\"text\":\"" + JsonEscape(instruction) +
+        "\"}]},\"contents\":[{\"parts\":[{\"text\":\"Action: " + actions[action] + "\\nUser request: " +
+        JsonEscape(prompt) + "\\nSource file:\\n" + JsonEscape(source) +
+        "\"}]}],\"generationConfig\":{\"responseMimeType\":\"application/json\"}}";
+
+    HINTERNET session = WinHttpOpen(L"TurboAI/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) { result.message = L"Cannot start the Windows HTTP client."; return result; }
+    WinHttpSetTimeouts(session, 5000, 5000, 10000, 60000);
+    HINTERNET connection = WinHttpConnect(session, L"generativelanguage.googleapis.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    const std::wstring target = L"/v1beta/models/" + config.model + L":generateContent";
+    HINTERNET requestHandle = connection ? WinHttpOpenRequest(connection, L"POST", target.c_str(), nullptr,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (!requestHandle) { if (connection) WinHttpCloseHandle(connection); WinHttpCloseHandle(session); result.message = L"Cannot connect to Gemini."; return result; }
+    const std::wstring headers = L"Content-Type: application/json\r\nx-goog-api-key: " + config.apiKey + L"\r\n";
+    const BOOL sent = WinHttpSendRequest(requestHandle, headers.c_str(), static_cast<DWORD>(headers.size()),
+        const_cast<char*>(request.data()), static_cast<DWORD>(request.size()), static_cast<DWORD>(request.size()), 0);
+    BOOL received = sent && WinHttpReceiveResponse(requestHandle, nullptr);
+    std::string response;
+    if (received) {
+        for (;;) {
+            DWORD available = 0;
+            if (!WinHttpQueryDataAvailable(requestHandle, &available) || available == 0) break;
+            const std::size_t previous = response.size(); response.resize(previous + available);
+            DWORD read = 0;
+            if (!WinHttpReadData(requestHandle, &response[previous], available, &read)) { response.clear(); break; }
+            response.resize(previous + read);
+        }
+    }
+    WinHttpCloseHandle(requestHandle); WinHttpCloseHandle(connection); WinHttpCloseHandle(session);
+    if (g_app.cancelled.load()) { result.cancelled = true; return result; }
+    if (!received || response.empty()) { result.message = L"Gemini request failed. Check the network and API key."; return result; }
+    std::string text;
+    if (!ExtractString(response, "text", text) || !ExtractString(text, "status", result.status)) {
+        result.message = L"Gemini returned an unreadable response."; return result;
+    }
+    ExtractString(text, "source", result.source);
+    if (result.editAction && result.source.empty()) { result.message = L"Gemini did not return revised source code."; return result; }
+    result.ok = true;
+    return result;
+}
+
+void StartRequest() {
+    if (g_app.worker.joinable()) { SetStatus(L"A request is already running."); return; }
+    if (!g_app.config.IsUsableForRequests()) { SetStatus(L"Open Settings and enter an API key and source file."); return; }
+    std::string source; std::wstring error;
+    if (!ReadFileUtf8(g_app.config.selectedSourcePath, source, error)) { SetStatus(error); return; }
+    const int action = ComboBox_GetCurSel(GetDlgItem(g_app.overlay, kAction));
+    const std::string prompt = turboai::ToUtf8(ControlText(g_app.overlay, kPrompt));
+    g_app.cancelled.store(false); EnableWindow(GetDlgItem(g_app.overlay, kSend), FALSE); SetStatus(L"Working...");
+    g_app.worker = std::thread([source, prompt, action]() {
+        AiResponse* response = new AiResponse(CallGemini(g_app.config, action, source, prompt));
+        if (response->ok && response->editAction && g_app.config.autoApply && !g_app.cancelled.load()) {
+            const turboai::AppliedRevision applied = turboai::SourceDocument::ApplyRevision(
+                g_app.config.selectedSourcePath, response->source, response->status);
+            response->ok = applied.applied; response->backupPath = applied.backupPath;
+            if (!applied.applied) response->message = applied.error;
+        }
+        PostMessageW(g_app.mainWindow, kAiComplete, 0, reinterpret_cast<LPARAM>(response));
+    });
+}
+
+void CancelRequest() { g_app.cancelled.store(true); SetStatus(L"Cancelled. The source file was not changed."); }
+
+void RegisterKeys() {
+    UnregisterHotKey(g_app.mainWindow, kOverlayHotkeyId); UnregisterHotKey(g_app.mainWindow, kSettingsHotkeyId);
+    turboai::Hotkey overlay, settings;
+    if (!turboai::Hotkey::Parse(g_app.config.overlayHotkey, overlay) ||
+        !turboai::Hotkey::Parse(g_app.config.settingsHotkey, settings) ||
+        (overlay.modifiers == settings.modifiers && overlay.virtualKey == settings.virtualKey) ||
+        !RegisterHotKey(g_app.mainWindow, kOverlayHotkeyId, overlay.modifiers, overlay.virtualKey) ||
+        !RegisterHotKey(g_app.mainWindow, kSettingsHotkeyId, settings.modifiers, settings.virtualKey)) {
+        MessageBoxW(nullptr, L"TurboAI could not register the selected hotkeys.", L"TurboAI", MB_ICONWARNING);
+    }
+}
+
+void ShowSettings();
+
+LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_COMMAND) {
+        const int id = LOWORD(wParam);
+        if (id == kSend) StartRequest();
+        else if (id == kOpenSettings) ShowSettings();
+        else if (id == kCancel) CancelRequest();
+        return 0;
+    }
+    if (message == WM_KEYDOWN && wParam == VK_ESCAPE) { CancelRequest(); ShowWindow(window, SW_HIDE); return 0; }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+void ShowOverlay() {
+    SetWindowTextW(GetDlgItem(g_app.overlay, kStatus), g_app.config.selectedSourcePath.empty() ?
+        L"Select a .CPP file in Settings." : g_app.config.selectedSourcePath.c_str());
+    RECT area = {}; GetMonitorInfoW(MonitorFromWindow(g_app.mainWindow, MONITOR_DEFAULTTONEAREST),
+        reinterpret_cast<MONITORINFO*>(&area));
+    const int width = 390, height = 315;
+    SetWindowPos(g_app.overlay, HWND_TOPMOST, area.right - width - 12, area.top + 80, width, height,
+                 SWP_SHOWWINDOW); SetForegroundWindow(g_app.overlay); SetFocus(GetDlgItem(g_app.overlay, kPrompt));
+}
+
+void SaveSettings() {
+    turboai::AppConfig next = g_app.config;
+    next.apiKey = ControlText(g_app.settings, kApiKey); next.model = ControlText(g_app.settings, kModel);
+    next.selectedSourcePath = ControlText(g_app.settings, kSourcePath); next.overlayHotkey = ControlText(g_app.settings, kOverlayKey);
+    next.settingsHotkey = ControlText(g_app.settings, kSettingsKey);
+    next.turboCompatibility = IsDlgButtonChecked(g_app.settings, kCompatibility) == BST_CHECKED;
+    next.autoApply = IsDlgButtonChecked(g_app.settings, kAutoApply) == BST_CHECKED;
+    turboai::Hotkey first, second;
+    if (!next.selectedSourcePath.empty() && GetFileAttributesW(next.selectedSourcePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxW(g_app.settings, L"Select an existing .CPP or .H file.", L"TurboAI", MB_ICONWARNING); return;
+    }
+    if (!turboai::Hotkey::Parse(next.overlayHotkey, first) || !turboai::Hotkey::Parse(next.settingsHotkey, second)) {
+        MessageBoxW(g_app.settings, L"Use a hotkey such as Ctrl+Shift+5.", L"TurboAI", MB_ICONWARNING); return;
+    }
+    g_app.config = next; turboai::ConfigStore(g_app.iniPath).Save(g_app.config); RegisterKeys();
+    ShowWindow(g_app.settings, SW_HIDE); SetStatus(L"Settings saved.");
+}
+
+LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_COMMAND) {
+        if (LOWORD(wParam) == kBrowse) {
+            wchar_t path[MAX_PATH] = {}; OPENFILENAMEW dialog = {}; dialog.lStructSize = sizeof(dialog); dialog.hwndOwner = window;
+            dialog.lpstrFilter = L"C++ source\0*.cpp;*.cxx;*.cc;*.h\0All files\0*.*\0"; dialog.lpstrFile = path; dialog.nMaxFile = MAX_PATH;
+            dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST; if (GetOpenFileNameW(&dialog)) SetDlgItemTextW(window, kSourcePath, path);
+        } else if (LOWORD(wParam) == kSaveSettings) SaveSettings();
+        return 0;
+    }
+    if (message == WM_CLOSE) { ShowWindow(window, SW_HIDE); return 0; }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+void Label(HWND parent, const wchar_t* text, int x, int y) { CreateWindowW(L"STATIC", text, WS_CHILD | WS_VISIBLE, x, y, 105, 20, parent, nullptr, g_app.instance, nullptr); }
+HWND Edit(HWND parent, int id, int x, int y, int width, const std::wstring& text, bool password = false) {
+    HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", text.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | (password ? ES_PASSWORD : 0), x, y, width, 23, parent, reinterpret_cast<HMENU>(id), g_app.instance, nullptr); return edit;
+}
+
+void ShowSettings() {
+    if (!g_app.settings) {
+        g_app.settings = CreateWindowExW(WS_EX_APPWINDOW, L"TurboAISettings", L"TurboAI Settings", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            CW_USEDEFAULT, CW_USEDEFAULT, 520, 340, nullptr, nullptr, g_app.instance, nullptr);
+        Label(g_app.settings, L"Gemini API key", 15, 20); Edit(g_app.settings, kApiKey, 125, 18, 360, g_app.config.apiKey, true);
+        Label(g_app.settings, L"Model", 15, 55); Edit(g_app.settings, kModel, 125, 53, 360, g_app.config.model);
+        Label(g_app.settings, L"Source file", 15, 90); Edit(g_app.settings, kSourcePath, 125, 88, 280, g_app.config.selectedSourcePath);
+        CreateWindowW(L"BUTTON", L"Browse...", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 415, 88, 70, 23, g_app.settings, reinterpret_cast<HMENU>(kBrowse), g_app.instance, nullptr);
+        Label(g_app.settings, L"AI hotkey", 15, 125); Edit(g_app.settings, kOverlayKey, 125, 123, 150, g_app.config.overlayHotkey);
+        Label(g_app.settings, L"Settings hotkey", 15, 160); Edit(g_app.settings, kSettingsKey, 125, 158, 150, g_app.config.settingsHotkey);
+        CreateWindowW(L"BUTTON", L"Turbo C++ compatibility", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 125, 195, 220, 22, g_app.settings, reinterpret_cast<HMENU>(kCompatibility), g_app.instance, nullptr);
+        CreateWindowW(L"BUTTON", L"Automatically replace the selected source", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 125, 220, 290, 22, g_app.settings, reinterpret_cast<HMENU>(kAutoApply), g_app.instance, nullptr);
+        CreateWindowW(L"BUTTON", L"Save", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 395, 270, 90, 28, g_app.settings, reinterpret_cast<HMENU>(kSaveSettings), g_app.instance, nullptr);
+    }
+    SetDlgItemTextW(g_app.settings, kApiKey, g_app.config.apiKey.c_str()); SetDlgItemTextW(g_app.settings, kModel, g_app.config.model.c_str());
+    SetDlgItemTextW(g_app.settings, kSourcePath, g_app.config.selectedSourcePath.c_str()); SetDlgItemTextW(g_app.settings, kOverlayKey, g_app.config.overlayHotkey.c_str()); SetDlgItemTextW(g_app.settings, kSettingsKey, g_app.config.settingsHotkey.c_str());
+    CheckDlgButton(g_app.settings, kCompatibility, g_app.config.turboCompatibility ? BST_CHECKED : BST_UNCHECKED); CheckDlgButton(g_app.settings, kAutoApply, g_app.config.autoApply ? BST_CHECKED : BST_UNCHECKED);
+    ShowWindow(g_app.settings, SW_SHOW); SetForegroundWindow(g_app.settings);
+}
+
+LRESULT CALLBACK MainProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_HOTKEY) { if (wParam == kOverlayHotkeyId) ShowOverlay(); else if (wParam == kSettingsHotkeyId) ShowSettings(); return 0; }
+    if (message == kAiComplete) {
+        AiResponse* response = reinterpret_cast<AiResponse*>(lParam);
+        if (g_app.worker.joinable()) g_app.worker.join(); EnableWindow(GetDlgItem(g_app.overlay, kSend), TRUE);
+        if (response->cancelled) SetStatus(L"Cancelled. The source file was not changed.");
+        else if (!response->ok) SetStatus(response->message.empty() ? L"Request failed." : response->message);
+        else if (response->editAction && g_app.config.autoApply) SetStatus(L"Turbo: " + turboai::FromUtf8(response->status) + L"  Backup: " + response->backupPath);
+        else SetStatus(L"Turbo: " + turboai::FromUtf8(response->status));
+        delete response; return 0;
+    }
+    if (message == WM_DESTROY) { CancelRequest(); if (g_app.worker.joinable()) g_app.worker.join(); PostQuitMessage(0); return 0; }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+}  // namespace
+
+int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    g_app.instance = instance; g_app.iniPath = ModuleDirectory() + L"\\TurboAI.ini"; g_app.config = turboai::ConfigStore(g_app.iniPath).Load();
+    INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES}; InitCommonControlsEx(&controls);
+    WNDCLASSW mainClass = {}; mainClass.hInstance = instance; mainClass.lpfnWndProc = MainProc; mainClass.lpszClassName = L"TurboAIMain"; RegisterClassW(&mainClass);
+    WNDCLASSW overlayClass = {}; overlayClass.hInstance = instance; overlayClass.lpfnWndProc = OverlayProc; overlayClass.hCursor = LoadCursor(nullptr, IDC_ARROW); overlayClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1); overlayClass.lpszClassName = L"TurboAIOverlay"; RegisterClassW(&overlayClass);
+    WNDCLASSW settingsClass = overlayClass; settingsClass.lpfnWndProc = SettingsProc; settingsClass.lpszClassName = L"TurboAISettings"; RegisterClassW(&settingsClass);
+    g_app.mainWindow = CreateWindowW(L"TurboAIMain", L"TurboAI", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+    g_app.overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"TurboAIOverlay", L"TurboAI", WS_POPUP | WS_BORDER,
+        0, 0, 390, 315, nullptr, nullptr, instance, nullptr);
+    CreateWindowW(L"STATIC", L"TurboAI", WS_CHILD | WS_VISIBLE, 14, 12, 130, 22, g_app.overlay, nullptr, instance, nullptr);
+    CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP, 14, 38, 360, 35, g_app.overlay, reinterpret_cast<HMENU>(kStatus), instance, nullptr);
+    HWND action = CreateWindowW(WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST, 14, 82, 165, 180, g_app.overlay, reinterpret_cast<HMENU>(kAction), instance, nullptr);
+    const wchar_t* actions[] = {L"Analyze", L"Explain", L"Fix", L"Generate", L"Improve", L"Ask AI"}; for (int i = 0; i < 6; ++i) ComboBox_AddString(action, actions[i]); ComboBox_SetCurSel(action, 2);
+    CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL,
+        14, 115, 360, 115, g_app.overlay, reinterpret_cast<HMENU>(kPrompt), instance, nullptr);
+    CreateWindowW(L"BUTTON", L"Send", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 14, 250, 80, 27, g_app.overlay, reinterpret_cast<HMENU>(kSend), instance, nullptr);
+    CreateWindowW(L"BUTTON", L"Settings", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 105, 250, 85, 27, g_app.overlay, reinterpret_cast<HMENU>(kOpenSettings), instance, nullptr);
+    CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 294, 250, 80, 27, g_app.overlay, reinterpret_cast<HMENU>(kCancel), instance, nullptr);
+    RegisterKeys();
+    MSG message; while (GetMessageW(&message, nullptr, 0, 0) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
+    return 0;
+}
