@@ -45,3 +45,9 @@ TEST(AppConfig, RequiresKeyAndSourceForRequests) {
     config.selectedSourcePath = L"E:\\TurboC++\\SAMPLE.CPP";
     ASSERT_TRUE(config.IsUsableForRequests());
 }
+
+TEST(AppConfig, UsesReachableTurboDefaults) {
+    const turboai::AppConfig config;
+    ASSERT_EQ(config.overlayHotkey, std::wstring(L"Ctrl+Alt+W"));
+    ASSERT_EQ(config.settingsHotkey, std::wstring(L"Ctrl+Alt+S"));
+}

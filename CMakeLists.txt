@@ -18,6 +18,7 @@ enable_testing()
 add_executable(turboai_tests
     src/common/Text.cpp
     src/config/ConfigStore.cpp
+    src/ai/GeminiProtocol.cpp
     src/hotkey/Hotkey.cpp
     src/logging/Logger.cpp
     src/ui/OverlayPlacement.cpp
@@ -25,6 +26,7 @@ add_executable(turboai_tests
     tests/TestHarness.cpp
     tests/test_main.cpp
     tests/config_tests.cpp
+    tests/gemini_protocol_tests.cpp
     tests/source_document_tests.cpp
     tests/hotkey_tests.cpp
     tests/logger_tests.cpp
