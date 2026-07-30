@@ -19,12 +19,14 @@ add_executable(turboai_tests
     src/common/Text.cpp
     src/config/ConfigStore.cpp
     src/hotkey/Hotkey.cpp
+    src/logging/Logger.cpp
     src/source/SourceDocument.cpp
     tests/TestHarness.cpp
     tests/test_main.cpp
     tests/config_tests.cpp
     tests/source_document_tests.cpp
     tests/hotkey_tests.cpp
+    tests/logger_tests.cpp
 )
 
 target_include_directories(turboai_tests PRIVATE src tests)
@@ -36,6 +38,7 @@ add_executable(TurboAI WIN32
     src/common/Text.cpp
     src/config/ConfigStore.cpp
     src/hotkey/Hotkey.cpp
+    src/logging/Logger.cpp
     src/source/SourceDocument.cpp
 )
 

@@ -1,6 +1,7 @@
 #include "common/Text.h"
 #include "config/ConfigStore.h"
 #include "hotkey/Hotkey.h"
+#include "logging/Logger.h"
 #include "source/SourceDocument.h"
 
 #include <windows.h>
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <fstream>
 #include <mutex>
+#include <memory>
 #include <thread>
 
 namespace {
@@ -40,11 +42,18 @@ struct Application {
     HWND settings = nullptr;
     turboai::AppConfig config;
     std::wstring iniPath;
+    std::unique_ptr<turboai::Logger> logger;
+    HANDLE instanceMutex = nullptr;
+    UINT showOverlayMessage = 0;
     std::atomic<bool> cancelled{false};
     std::thread worker;
 };
 
 Application g_app;
+
+void Log(const std::wstring& message) {
+    if (g_app.logger) g_app.logger->Write(message);
+}
 
 std::wstring ModuleDirectory() {
     wchar_t path[MAX_PATH] = {};
@@ -63,6 +72,7 @@ std::wstring ControlText(HWND window, int id) {
 }
 
 void SetStatus(const std::wstring& message) {
+    Log(message);
     if (g_app.overlay) SetWindowTextW(GetDlgItem(g_app.overlay, kStatus), message.c_str());
 }
 
@@ -128,6 +138,7 @@ AiResponse CallGemini(const turboai::AppConfig& config, int action, const std::s
     AiResponse result;
     result.editAction = IsEditAction(action);
     const char* actions[] = {"Analyze", "Explain", "Fix", "Generate", "Improve", "Ask AI"};
+    Log(L"Gemini request started: " + turboai::FromUtf8(actions[action]) + L".");
     const std::string instruction = config.turboCompatibility
         ? "You are TurboAI. Return classic Turbo C++ compatible code only: no C++11 syntax, modern STL, or unsupported headers. "
         : "You are TurboAI. Return compatible C++ code.";
@@ -138,13 +149,13 @@ AiResponse CallGemini(const turboai::AppConfig& config, int action, const std::s
 
     HINTERNET session = WinHttpOpen(L"TurboAI/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) { result.message = L"Cannot start the Windows HTTP client."; return result; }
+    if (!session) { result.message = L"Cannot start the Windows HTTP client."; Log(result.message); return result; }
     WinHttpSetTimeouts(session, 5000, 5000, 10000, 60000);
     HINTERNET connection = WinHttpConnect(session, L"generativelanguage.googleapis.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
     const std::wstring target = L"/v1beta/models/" + config.model + L":generateContent";
     HINTERNET requestHandle = connection ? WinHttpOpenRequest(connection, L"POST", target.c_str(), nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
-    if (!requestHandle) { if (connection) WinHttpCloseHandle(connection); WinHttpCloseHandle(session); result.message = L"Cannot connect to Gemini."; return result; }
+    if (!requestHandle) { if (connection) WinHttpCloseHandle(connection); WinHttpCloseHandle(session); result.message = L"Cannot connect to Gemini."; Log(result.message); return result; }
     const std::wstring headers = L"Content-Type: application/json\r\nx-goog-api-key: " + config.apiKey + L"\r\n";
     const BOOL sent = WinHttpSendRequest(requestHandle, headers.c_str(), static_cast<DWORD>(headers.size()),
         const_cast<char*>(request.data()), static_cast<DWORD>(request.size()), static_cast<DWORD>(request.size()), 0);
@@ -161,15 +172,16 @@ AiResponse CallGemini(const turboai::AppConfig& config, int action, const std::s
         }
     }
     WinHttpCloseHandle(requestHandle); WinHttpCloseHandle(connection); WinHttpCloseHandle(session);
-    if (g_app.cancelled.load()) { result.cancelled = true; return result; }
-    if (!received || response.empty()) { result.message = L"Gemini request failed. Check the network and API key."; return result; }
+    if (g_app.cancelled.load()) { result.cancelled = true; Log(L"Gemini request cancelled before result was applied."); return result; }
+    if (!received || response.empty()) { result.message = L"Gemini request failed. Check the network and API key."; Log(result.message); return result; }
     std::string text;
     if (!ExtractString(response, "text", text) || !ExtractString(text, "status", result.status)) {
-        result.message = L"Gemini returned an unreadable response."; return result;
+        result.message = L"Gemini returned an unreadable response."; Log(result.message); return result;
     }
     ExtractString(text, "source", result.source);
-    if (result.editAction && result.source.empty()) { result.message = L"Gemini did not return revised source code."; return result; }
+    if (result.editAction && result.source.empty()) { result.message = L"Gemini did not return revised source code."; Log(result.message); return result; }
     result.ok = true;
+    Log(L"Gemini response received.");
     return result;
 }
 
@@ -187,7 +199,8 @@ void StartRequest() {
             const turboai::AppliedRevision applied = turboai::SourceDocument::ApplyRevision(
                 g_app.config.selectedSourcePath, response->source, response->status);
             response->ok = applied.applied; response->backupPath = applied.backupPath;
-            if (!applied.applied) response->message = applied.error;
+            if (!applied.applied) { response->message = applied.error; Log(L"Source replacement failed: " + applied.error); }
+            else Log(L"Source replacement completed. Backup created: " + applied.backupPath);
         }
         PostMessageW(g_app.mainWindow, kAiComplete, 0, reinterpret_cast<LPARAM>(response));
     });
@@ -195,16 +208,26 @@ void StartRequest() {
 
 void CancelRequest() { g_app.cancelled.store(true); SetStatus(L"Cancelled. The source file was not changed."); }
 
-void RegisterKeys() {
+bool RegisterKeys() {
     UnregisterHotKey(g_app.mainWindow, kOverlayHotkeyId); UnregisterHotKey(g_app.mainWindow, kSettingsHotkeyId);
     turboai::Hotkey overlay, settings;
     if (!turboai::Hotkey::Parse(g_app.config.overlayHotkey, overlay) ||
         !turboai::Hotkey::Parse(g_app.config.settingsHotkey, settings) ||
-        (overlay.modifiers == settings.modifiers && overlay.virtualKey == settings.virtualKey) ||
-        !RegisterHotKey(g_app.mainWindow, kOverlayHotkeyId, overlay.modifiers, overlay.virtualKey) ||
-        !RegisterHotKey(g_app.mainWindow, kSettingsHotkeyId, settings.modifiers, settings.virtualKey)) {
-        MessageBoxW(nullptr, L"TurboAI could not register the selected hotkeys.", L"TurboAI", MB_ICONWARNING);
+        (overlay.modifiers == settings.modifiers && overlay.virtualKey == settings.virtualKey)) {
+        Log(L"Hotkey registration failed: invalid or duplicate configured hotkeys.");
+        return false;
     }
+    if (!RegisterHotKey(g_app.mainWindow, kOverlayHotkeyId, overlay.modifiers, overlay.virtualKey)) {
+        Log(L"Overlay hotkey registration failed. Windows error: " + std::to_wstring(GetLastError()));
+        return false;
+    }
+    if (!RegisterHotKey(g_app.mainWindow, kSettingsHotkeyId, settings.modifiers, settings.virtualKey)) {
+        Log(L"Settings hotkey registration failed. Windows error: " + std::to_wstring(GetLastError()));
+        UnregisterHotKey(g_app.mainWindow, kOverlayHotkeyId);
+        return false;
+    }
+    Log(L"Global hotkeys registered.");
+    return true;
 }
 
 void ShowSettings();
@@ -229,6 +252,7 @@ void ShowOverlay() {
     const int width = 390, height = 315;
     SetWindowPos(g_app.overlay, HWND_TOPMOST, area.right - width - 12, area.top + 80, width, height,
                  SWP_SHOWWINDOW); SetForegroundWindow(g_app.overlay); SetFocus(GetDlgItem(g_app.overlay, kPrompt));
+    Log(L"Overlay shown.");
 }
 
 void SaveSettings() {
@@ -245,8 +269,9 @@ void SaveSettings() {
     if (!turboai::Hotkey::Parse(next.overlayHotkey, first) || !turboai::Hotkey::Parse(next.settingsHotkey, second)) {
         MessageBoxW(g_app.settings, L"Use a hotkey such as Ctrl+Shift+5.", L"TurboAI", MB_ICONWARNING); return;
     }
-    g_app.config = next; turboai::ConfigStore(g_app.iniPath).Save(g_app.config); RegisterKeys();
+    g_app.config = next; turboai::ConfigStore(g_app.iniPath).Save(g_app.config); const bool registered = RegisterKeys();
     ShowWindow(g_app.settings, SW_HIDE); SetStatus(L"Settings saved.");
+    if (!registered) SetStatus(L"Settings saved. Open panel works, but another app is using one of the hotkeys.");
 }
 
 LRESULT CALLBACK SettingsProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -288,6 +313,7 @@ void ShowSettings() {
 }
 
 LRESULT CALLBACK MainProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == g_app.showOverlayMessage) { ShowOverlay(); return 0; }
     if (message == WM_HOTKEY) { if (wParam == kOverlayHotkeyId) ShowOverlay(); else if (wParam == kSettingsHotkeyId) ShowSettings(); return 0; }
     if (message == kAiComplete) {
         AiResponse* response = reinterpret_cast<AiResponse*>(lParam);
@@ -296,16 +322,30 @@ LRESULT CALLBACK MainProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
         else if (!response->ok) SetStatus(response->message.empty() ? L"Request failed." : response->message);
         else if (response->editAction && g_app.config.autoApply) SetStatus(L"Turbo: " + turboai::FromUtf8(response->status) + L"  Backup: " + response->backupPath);
         else SetStatus(L"Turbo: " + turboai::FromUtf8(response->status));
+        Log(response->ok ? L"AI request completed." : L"AI request finished with an error.");
         delete response; return 0;
     }
-    if (message == WM_DESTROY) { CancelRequest(); if (g_app.worker.joinable()) g_app.worker.join(); PostQuitMessage(0); return 0; }
+    if (message == WM_DESTROY) { Log(L"Application closing."); CancelRequest(); if (g_app.worker.joinable()) g_app.worker.join(); PostQuitMessage(0); return 0; }
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
 }  // namespace
 
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
-    g_app.instance = instance; g_app.iniPath = ModuleDirectory() + L"\\TurboAI.ini"; g_app.config = turboai::ConfigStore(g_app.iniPath).Load();
+    g_app.instance = instance;
+    g_app.showOverlayMessage = RegisterWindowMessageW(L"TurboAI.ShowOverlay.v1");
+    g_app.instanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\TurboAI.SingleInstance.v1");
+    if (g_app.instanceMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND running = FindWindowW(L"TurboAIMain", nullptr);
+        if (running) PostMessageW(running, g_app.showOverlayMessage, 0, 0);
+        CloseHandle(g_app.instanceMutex);
+        return 0;
+    }
+    g_app.iniPath = ModuleDirectory() + L"\\TurboAI.ini";
+    g_app.logger.reset(new turboai::Logger(ModuleDirectory() + L"\\TurboAI.log"));
+    Log(L"Application started.");
+    g_app.config = turboai::ConfigStore(g_app.iniPath).Load();
+    Log(g_app.config.apiKey.empty() ? L"Configuration loaded: API key is not set." : L"Configuration loaded: API key is set.");
     INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES}; InitCommonControlsEx(&controls);
     WNDCLASSW mainClass = {}; mainClass.hInstance = instance; mainClass.lpfnWndProc = MainProc; mainClass.lpszClassName = L"TurboAIMain"; RegisterClassW(&mainClass);
     WNDCLASSW overlayClass = {}; overlayClass.hInstance = instance; overlayClass.lpfnWndProc = OverlayProc; overlayClass.hCursor = LoadCursor(nullptr, IDC_ARROW); overlayClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1); overlayClass.lpszClassName = L"TurboAIOverlay"; RegisterClassW(&overlayClass);
@@ -322,7 +362,10 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     CreateWindowW(L"BUTTON", L"Send", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 14, 250, 80, 27, g_app.overlay, reinterpret_cast<HMENU>(kSend), instance, nullptr);
     CreateWindowW(L"BUTTON", L"Settings", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 105, 250, 85, 27, g_app.overlay, reinterpret_cast<HMENU>(kOpenSettings), instance, nullptr);
     CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 294, 250, 80, 27, g_app.overlay, reinterpret_cast<HMENU>(kCancel), instance, nullptr);
-    RegisterKeys();
+    const bool hotkeysRegistered = RegisterKeys();
+    ShowOverlay();
+    if (!hotkeysRegistered) SetStatus(L"TurboAI is open. Another app is using a hotkey; change it in Settings.");
     MSG message; while (GetMessageW(&message, nullptr, 0, 0) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
+    if (g_app.instanceMutex) CloseHandle(g_app.instanceMutex);
     return 0;
 }
