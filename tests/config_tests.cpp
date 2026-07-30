@@ -51,3 +51,35 @@ TEST(AppConfig, UsesReachableTurboDefaults) {
     ASSERT_EQ(config.overlayHotkey, std::wstring(L"Ctrl+Alt+W"));
     ASSERT_EQ(config.settingsHotkey, std::wstring(L"Ctrl+Alt+S"));
 }
+
+TEST(ConfigStore, MigratesOnlyThePreviousDefaultHotkeys) {
+    const std::wstring iniPath = TestIniPath();
+    DeleteFileW(iniPath.c_str());
+
+    turboai::AppConfig legacy;
+    legacy.overlayHotkey = L"Ctrl+Shift+5";
+    legacy.settingsHotkey = L"Ctrl+Shift+4";
+    ASSERT_TRUE(turboai::ConfigStore(iniPath).Save(legacy));
+
+    const turboai::AppConfig migrated = turboai::ConfigStore(iniPath).Load();
+    ASSERT_EQ(migrated.overlayHotkey, std::wstring(L"Ctrl+Alt+W"));
+    ASSERT_EQ(migrated.settingsHotkey, std::wstring(L"Ctrl+Alt+S"));
+
+    DeleteFileW(iniPath.c_str());
+}
+
+TEST(ConfigStore, KeepsCustomHotkeys) {
+    const std::wstring iniPath = TestIniPath();
+    DeleteFileW(iniPath.c_str());
+
+    turboai::AppConfig custom;
+    custom.overlayHotkey = L"Ctrl+Alt+K";
+    custom.settingsHotkey = L"Ctrl+Alt+L";
+    ASSERT_TRUE(turboai::ConfigStore(iniPath).Save(custom));
+
+    const turboai::AppConfig loaded = turboai::ConfigStore(iniPath).Load();
+    ASSERT_EQ(loaded.overlayHotkey, custom.overlayHotkey);
+    ASSERT_EQ(loaded.settingsHotkey, custom.settingsHotkey);
+
+    DeleteFileW(iniPath.c_str());
+}

@@ -39,6 +39,7 @@ add_test(NAME turboai_tests COMMAND turboai_tests)
 
 add_executable(TurboAI WIN32
     src/main.cpp
+    src/ai/GeminiProtocol.cpp
     src/common/Text.cpp
     src/config/ConfigStore.cpp
     src/hotkey/Hotkey.cpp

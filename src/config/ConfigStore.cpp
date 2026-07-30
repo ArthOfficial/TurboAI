@@ -33,6 +33,10 @@ AppConfig ConfigStore::Load() const {
     config.settingsHotkey = ReadString(L"SettingsHotkey", config.settingsHotkey);
     config.turboCompatibility = ToBool(ReadString(L"TurboCompatibility", L"1"), true);
     config.autoApply = ToBool(ReadString(L"AutoApply", L"1"), true);
+    if (config.overlayHotkey == L"Ctrl+Shift+5" && config.settingsHotkey == L"Ctrl+Shift+4") {
+        config.overlayHotkey = L"Ctrl+Alt+W";
+        config.settingsHotkey = L"Ctrl+Alt+S";
+    }
     return config;
 }
 
