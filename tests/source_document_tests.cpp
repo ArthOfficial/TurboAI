@@ -59,3 +59,25 @@ TEST(SourceDocument, ReplacesSameFileAndCreatesBackup) {
     DeleteFileW(path.c_str());
     DeleteFileW(applied.backupPath.c_str());
 }
+
+TEST(SourceDocument, AppendsCompilerSafeTurboComment) {
+    const std::string source = "#include<iostream.h>\nvoid main() {}\n";
+    const std::string result = turboai::SourceDocument::PrepareTurboComment(source, "cout << 1;");
+    ASSERT_TRUE(Contains(result, "void main() {}"));
+    ASSERT_TRUE(Contains(result, "/* ===== Turbo =====\ncout << 1;\n===== Turbo ===== */"));
+}
+
+TEST(SourceDocument, ReplacesOnlyPreviousTurboComment) {
+    const std::string source =
+        "#include<iostream.h>\nvoid main() {}\n/* ===== Turbo =====\nold\n===== Turbo ===== */\n";
+    const std::string result = turboai::SourceDocument::PrepareTurboComment(source, "new");
+    ASSERT_FALSE(Contains(result, "\nold\n"));
+    ASSERT_TRUE(Contains(result, "\nnew\n"));
+    ASSERT_TRUE(Contains(result, "void main() {}"));
+}
+
+TEST(SourceDocument, EscapesCommentTerminatorInsideTurboReply) {
+    const std::string result = turboai::SourceDocument::PrepareTurboComment(
+        "void main() {}\n", "/* example */");
+    ASSERT_TRUE(Contains(result, "/* example * /"));
+}

@@ -52,6 +52,34 @@ bool WriteAllBytes(const std::wstring& path, const std::string& content, std::ws
     return true;
 }
 
+std::string StripTrailingTurboComment(const std::string& source) {
+    const std::string start = "/* ===== Turbo =====";
+    const std::string end = "===== Turbo ===== */";
+    std::size_t contentEnd = source.find_last_not_of(" \t\r\n");
+    if (contentEnd == std::string::npos) {
+        return source;
+    }
+    ++contentEnd;
+    if (contentEnd < end.size() || source.compare(contentEnd - end.size(), end.size(), end) != 0) {
+        return source;
+    }
+    const std::size_t blockStart = source.rfind(start, contentEnd - end.size());
+    if (blockStart == std::string::npos) {
+        return source;
+    }
+    return source.substr(0, blockStart);
+}
+
+std::string EscapeCommentTerminator(const std::string& reply) {
+    std::string result(reply);
+    std::string::size_type position = 0;
+    while ((position = result.find("*/", position)) != std::string::npos) {
+        result.replace(position, 2, "* /");
+        position += 3;
+    }
+    return result;
+}
+
 }  // namespace
 
 SourceValidationResult SourceDocument::Validate(const std::string& source) {
@@ -158,6 +186,15 @@ std::string SourceDocument::PrepareEditedSource(const std::string& source, const
     return bom + prefix + source.substr(start);
 }
 
+std::string SourceDocument::PrepareTurboComment(const std::string& source, const std::string& reply) {
+    std::string original = StripTrailingTurboComment(source);
+    if (!original.empty() && original[original.size() - 1] != '\n' && original[original.size() - 1] != '\r') {
+        original += '\n';
+    }
+    return original + "/* ===== Turbo =====\n" + EscapeCommentTerminator(reply) +
+        "\n===== Turbo ===== */\n";
+}
+
 AppliedRevision SourceDocument::ApplyRevision(const std::wstring& sourcePath, const std::string& source,
                                               const std::string& status) {
     const SourceValidationResult validation = Validate(source);
@@ -174,6 +211,35 @@ AppliedRevision SourceDocument::ApplyRevision(const std::wstring& sourcePath, co
     DeleteFileW(temporaryPath.c_str());
     std::wstring error;
     if (!WriteAllBytes(temporaryPath, PrepareEditedSource(source, status), error)) {
+        return AppliedRevision{false, backupPath, error};
+    }
+
+    if (!ReplaceFileW(sourcePath.c_str(), temporaryPath.c_str(), nullptr, REPLACEFILE_WRITE_THROUGH,
+                      nullptr, nullptr)) {
+        error = ErrorText(GetLastError());
+        DeleteFileW(temporaryPath.c_str());
+        return AppliedRevision{false, backupPath, error};
+    }
+    return AppliedRevision{true, backupPath, L""};
+}
+
+AppliedRevision SourceDocument::ApplyTurboComment(const std::wstring& sourcePath, const std::string& source,
+                                                  const std::string& reply) {
+    const std::string original = StripTrailingTurboComment(source);
+    const SourceValidationResult validation = Validate(original);
+    if (!validation.valid) {
+        return AppliedRevision{false, L"", std::wstring(validation.message.begin(), validation.message.end())};
+    }
+
+    const std::wstring backupPath = BackupPath(sourcePath);
+    if (!CopyFileW(sourcePath.c_str(), backupPath.c_str(), TRUE)) {
+        return AppliedRevision{false, L"", ErrorText(GetLastError())};
+    }
+
+    const std::wstring temporaryPath = sourcePath + L".turboai-writing.tmp";
+    DeleteFileW(temporaryPath.c_str());
+    std::wstring error;
+    if (!WriteAllBytes(temporaryPath, PrepareTurboComment(source, reply), error)) {
         return AppliedRevision{false, backupPath, error};
     }
 
