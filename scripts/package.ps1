@@ -65,8 +65,18 @@ FILE2=install.cmd
 $sedPath = Join-Path $dist 'TurboAI-Setup.sed'
 Set-Content -LiteralPath $sedPath -Value $sed -Encoding ASCII
 & $iexpress /N $sedPath
-if ($LASTEXITCODE -ne 0) { throw 'IExpress could not start the setup build.' }
-# IExpress returns before it finalizes TargetName. Keep the SED and staging
-# files until it completes so a separate verification process can check it.
+$iexpressExitCode = $LASTEXITCODE
+# IExpress can return a nonzero exit code even after starting its asynchronous
+# package writer. The newly-created setup file is the reliable completion test.
+$deadline = (Get-Date).AddSeconds(15)
+while ((-not (Test-Path -LiteralPath $setup)) -and ((Get-Date) -lt $deadline)) {
+    Start-Sleep -Milliseconds 250
+}
+if (-not (Test-Path -LiteralPath $setup)) {
+    throw "IExpress did not create the setup file (exit code $iexpressExitCode)."
+}
+if ((Get-Item -LiteralPath $setup).Length -eq 0) {
+    throw 'IExpress created an empty setup file.'
+}
 Write-Output "Created $(Join-Path $dist 'TurboAI-portable.zip')"
-Write-Output "IExpress is creating $setup"
+Write-Output "Created $setup"
