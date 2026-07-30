@@ -20,6 +20,7 @@ add_executable(turboai_tests
     src/config/ConfigStore.cpp
     src/hotkey/Hotkey.cpp
     src/logging/Logger.cpp
+    src/ui/OverlayPlacement.cpp
     src/source/SourceDocument.cpp
     tests/TestHarness.cpp
     tests/test_main.cpp
@@ -27,6 +28,7 @@ add_executable(turboai_tests
     tests/source_document_tests.cpp
     tests/hotkey_tests.cpp
     tests/logger_tests.cpp
+    tests/overlay_placement_tests.cpp
 )
 
 target_include_directories(turboai_tests PRIVATE src tests)
@@ -39,6 +41,7 @@ add_executable(TurboAI WIN32
     src/config/ConfigStore.cpp
     src/hotkey/Hotkey.cpp
     src/logging/Logger.cpp
+    src/ui/OverlayPlacement.cpp
     src/source/SourceDocument.cpp
 )
 

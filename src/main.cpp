@@ -3,6 +3,7 @@
 #include "hotkey/Hotkey.h"
 #include "logging/Logger.h"
 #include "source/SourceDocument.h"
+#include "ui/OverlayPlacement.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -61,6 +62,13 @@ std::wstring ModuleDirectory() {
     std::wstring result(path);
     const std::wstring::size_type slash = result.find_last_of(L"\\/");
     return slash == std::wstring::npos ? L"." : result.substr(0, slash);
+}
+
+std::wstring SystemError(DWORD code) {
+    wchar_t message[256] = {};
+    FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0,
+                   message, static_cast<DWORD>(_countof(message)), nullptr);
+    return std::wstring(message);
 }
 
 std::wstring ControlText(HWND window, int id) {
@@ -247,12 +255,25 @@ LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 void ShowOverlay() {
     SetWindowTextW(GetDlgItem(g_app.overlay, kStatus), g_app.config.selectedSourcePath.empty() ?
         L"Select a .CPP file in Settings." : g_app.config.selectedSourcePath.c_str());
-    RECT area = {}; GetMonitorInfoW(MonitorFromWindow(g_app.mainWindow, MONITOR_DEFAULTTONEAREST),
-        reinterpret_cast<MONITORINFO*>(&area));
+    MONITORINFO monitor = {};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(MonitorFromWindow(g_app.overlay, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        Log(L"GetMonitorInfo failed: " + SystemError(GetLastError()));
+        monitor.rcWork.left = 0;
+        monitor.rcWork.top = 0;
+        monitor.rcWork.right = GetSystemMetrics(SM_CXSCREEN);
+        monitor.rcWork.bottom = GetSystemMetrics(SM_CYSCREEN);
+    }
     const int width = 390, height = 315;
-    SetWindowPos(g_app.overlay, HWND_TOPMOST, area.right - width - 12, area.top + 80, width, height,
-                 SWP_SHOWWINDOW); SetForegroundWindow(g_app.overlay); SetFocus(GetDlgItem(g_app.overlay, kPrompt));
-    Log(L"Overlay shown.");
+    const turboai::OverlayPosition position = turboai::CalculateOverlayPosition(monitor.rcWork, width, height);
+    if (!SetWindowPos(g_app.overlay, HWND_TOPMOST, position.x, position.y, width, height, SWP_SHOWWINDOW)) {
+        Log(L"SetWindowPos failed: " + SystemError(GetLastError()));
+        return;
+    }
+    SetForegroundWindow(g_app.overlay);
+    SetFocus(GetDlgItem(g_app.overlay, kPrompt));
+    Log(L"Overlay shown at x=" + std::to_wstring(position.x) + L", y=" + std::to_wstring(position.y) +
+        L"; visible=" + (IsWindowVisible(g_app.overlay) ? L"yes" : L"no") + L".");
 }
 
 void SaveSettings() {
@@ -314,7 +335,11 @@ void ShowSettings() {
 
 LRESULT CALLBACK MainProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     if (message == g_app.showOverlayMessage) { ShowOverlay(); return 0; }
-    if (message == WM_HOTKEY) { if (wParam == kOverlayHotkeyId) ShowOverlay(); else if (wParam == kSettingsHotkeyId) ShowSettings(); return 0; }
+    if (message == WM_HOTKEY) {
+        Log(L"Global hotkey received: " + std::to_wstring(wParam));
+        if (wParam == kOverlayHotkeyId) ShowOverlay(); else if (wParam == kSettingsHotkeyId) ShowSettings();
+        return 0;
+    }
     if (message == kAiComplete) {
         AiResponse* response = reinterpret_cast<AiResponse*>(lParam);
         if (g_app.worker.joinable()) g_app.worker.join(); EnableWindow(GetDlgItem(g_app.overlay, kSend), TRUE);
@@ -351,7 +376,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     WNDCLASSW overlayClass = {}; overlayClass.hInstance = instance; overlayClass.lpfnWndProc = OverlayProc; overlayClass.hCursor = LoadCursor(nullptr, IDC_ARROW); overlayClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1); overlayClass.lpszClassName = L"TurboAIOverlay"; RegisterClassW(&overlayClass);
     WNDCLASSW settingsClass = overlayClass; settingsClass.lpfnWndProc = SettingsProc; settingsClass.lpszClassName = L"TurboAISettings"; RegisterClassW(&settingsClass);
     g_app.mainWindow = CreateWindowW(L"TurboAIMain", L"TurboAI", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
-    g_app.overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"TurboAIOverlay", L"TurboAI", WS_POPUP | WS_BORDER,
+    g_app.overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"TurboAIOverlay", L"TurboAI", WS_POPUP | WS_BORDER,
         0, 0, 390, 315, nullptr, nullptr, instance, nullptr);
     CreateWindowW(L"STATIC", L"TurboAI", WS_CHILD | WS_VISIBLE, 14, 12, 130, 22, g_app.overlay, nullptr, instance, nullptr);
     CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP, 14, 38, 360, 35, g_app.overlay, reinterpret_cast<HMENU>(kStatus), instance, nullptr);
@@ -363,8 +388,15 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     CreateWindowW(L"BUTTON", L"Settings", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 105, 250, 85, 27, g_app.overlay, reinterpret_cast<HMENU>(kOpenSettings), instance, nullptr);
     CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 294, 250, 80, 27, g_app.overlay, reinterpret_cast<HMENU>(kCancel), instance, nullptr);
     const bool hotkeysRegistered = RegisterKeys();
-    ShowOverlay();
-    if (!hotkeysRegistered) SetStatus(L"TurboAI is open. Another app is using a hotkey; change it in Settings.");
+    if (!hotkeysRegistered) {
+        Log(L"Startup did not complete because global hotkeys were unavailable.");
+        MessageBoxW(nullptr, L"TurboAI started, but another app is using one of its hotkeys.\nOpen Settings after changing the conflict.",
+                    L"TurboAI", MB_OK | MB_ICONWARNING);
+    } else {
+        Log(L"Startup completed successfully. Waiting for a global hotkey.");
+        MessageBoxW(nullptr, L"TurboAI started successfully.\n\nPress Ctrl+Shift+5 to open the AI panel.\nPress Ctrl+Shift+4 for Settings.",
+                    L"TurboAI", MB_OK | MB_ICONINFORMATION);
+    }
     MSG message; while (GetMessageW(&message, nullptr, 0, 0) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
     if (g_app.instanceMutex) CloseHandle(g_app.instanceMutex);
     return 0;
