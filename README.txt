@@ -9,14 +9,18 @@ Portable use
 2. Run TurboAI.exe.
 3. Confirm the successful startup popup.
 4. Press Ctrl+Alt+S to open Settings and enter a Google AI Studio Gemini API key.
-5. Choose the current main .CPP file in Settings or with the Change button in Turbo.
+5. Choose the current main .CPP file in Settings or with the folder icon in Turbo.
 6. Press Ctrl+Alt+W to show or hide the right-side Turbo panel.
 
-Turbo opens in a small compact layout for easy focus on your editor. Use Expand
-above the response only when you need more reading space; it always returns to
-compact when Turbo opens again. The request and response boxes scroll both
-vertically and horizontally without wrapping code, so indentation and long C++
-lines stay readable.
+Turbo always opens in a very small compact layout for easy focus on your editor.
+Use the + button above the response only when you need more reading space; it
+always returns to compact when Turbo opens again. The request and response boxes
+wrap long lines and scroll vertically, so no horizontal scrollbar takes space.
+Drag TurboAI or the selected-file path to move the panel during the current use.
+Its next opening always returns to the default bottom-right position.
+
+The two top-right icons are folder (choose source file) and properties (Settings).
+The > button sends a request and x cancels a running request.
 
 Default hotkeys
 ---------------

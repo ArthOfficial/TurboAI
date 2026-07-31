@@ -29,6 +29,7 @@ const int kResponse = 16, kSourceInfo = 17, kChooseFile = 18;
 const int kApiKey = 20, kModel = 21, kSourcePath = 22, kBrowse = 23, kOverlayKey = 24, kSettingsKey = 25;
 const int kCompatibility = 26, kSaveSettings = 27;
 const int kTitle = 28, kResponseCaption = 29, kExpand = 30;
+const int kHeaderToolbar = 31;
 
 struct AiResponse {
     bool ok = false;
@@ -369,6 +370,36 @@ void MoveOverlayControl(int id, const turboai::OverlayRect& bounds) {
     if (control) MoveWindow(control, bounds.x, bounds.y, bounds.width, bounds.height, TRUE);
 }
 
+LRESULT CALLBACK HeaderStaticSubclassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
+                                          UINT_PTR, DWORD_PTR) {
+    if (message == WM_NCHITTEST) return HTTRANSPARENT;
+    return DefSubclassProc(window, message, wParam, lParam);
+}
+
+HWND CreateHeaderToolbar(HWND parent, const turboai::OverlayRect& bounds) {
+    HWND toolbar = CreateWindowExW(0, TOOLBARCLASSNAMEW, nullptr,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBSTYLE_FLAT | TBSTYLE_TOOLTIPS | CCS_NORESIZE |
+            CCS_NOPARENTALIGN | CCS_NODIVIDER,
+        bounds.x, bounds.y, bounds.width, bounds.height, parent,
+        reinterpret_cast<HMENU>(kHeaderToolbar), g_app.instance, nullptr);
+    if (!toolbar) return nullptr;
+
+    SendMessageW(toolbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    TBADDBITMAP bitmap = {HINST_COMMCTRL, IDB_STD_SMALL_COLOR};
+    SendMessageW(toolbar, TB_ADDBITMAP, 0, reinterpret_cast<LPARAM>(&bitmap));
+    TBBUTTON buttons[2] = {};
+    buttons[0].iBitmap = STD_FILEOPEN;
+    buttons[0].idCommand = kChooseFile;
+    buttons[0].fsState = TBSTATE_ENABLED;
+    buttons[0].fsStyle = TBSTYLE_BUTTON;
+    buttons[1].iBitmap = STD_PROPERTIES;
+    buttons[1].idCommand = kOpenSettings;
+    buttons[1].fsState = TBSTATE_ENABLED;
+    buttons[1].fsStyle = TBSTYLE_BUTTON;
+    SendMessageW(toolbar, TB_ADDBUTTONS, _countof(buttons), reinterpret_cast<LPARAM>(buttons));
+    return toolbar;
+}
+
 void ApplyOverlayLayout(bool expanded, bool showWindow) {
     const turboai::OverlayLayout layout = turboai::CalculateOverlayLayout(expanded);
     const turboai::OverlayPosition position = turboai::CalculateOverlayPosition(
@@ -380,8 +411,7 @@ void ApplyOverlayLayout(bool expanded, bool showWindow) {
     }
     MoveOverlayControl(kTitle, layout.title);
     MoveOverlayControl(kSourceInfo, layout.sourcePath);
-    MoveOverlayControl(kChooseFile, layout.changeSource);
-    MoveOverlayControl(kOpenSettings, layout.settings);
+    MoveOverlayControl(kHeaderToolbar, layout.headerTools);
     MoveOverlayControl(kResponseCaption, layout.responseCaption);
     MoveOverlayControl(kExpand, layout.expand);
     MoveOverlayControl(kResponse, layout.response);
@@ -390,7 +420,7 @@ void ApplyOverlayLayout(bool expanded, bool showWindow) {
     MoveOverlayControl(kSend, layout.send);
     MoveOverlayControl(kCancel, layout.cancel);
     MoveOverlayControl(kStatus, layout.status);
-    SetWindowTextW(GetDlgItem(g_app.overlay, kExpand), expanded ? L"Collapse" : L"Expand");
+    SetWindowTextW(GetDlgItem(g_app.overlay, kExpand), expanded ? L"-" : L"+");
 }
 
 void SetOverlayResponseExpanded(bool expanded) {
@@ -399,6 +429,14 @@ void SetOverlayResponseExpanded(bool expanded) {
 }
 
 LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_NCHITTEST) {
+        POINT point = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        ScreenToClient(window, &point);
+        const turboai::OverlayLayout layout = turboai::CalculateOverlayLayout(g_app.responseExpanded);
+        if (point.y >= 0 && point.y < 30 && point.x >= 0 && point.x < layout.headerTools.x) {
+            return HTCAPTION;
+        }
+    }
     if (message == WM_COMMAND) {
         const int id = LOWORD(wParam);
         if (id == kSend) StartRequest();
@@ -414,7 +452,7 @@ LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 
 void ShowOverlay() {
     SetWindowTextW(GetDlgItem(g_app.overlay, kSourceInfo), g_app.config.selectedSourcePath.empty() ?
-        L"Select a .CPP file with Change" : g_app.config.selectedSourcePath.c_str());
+        L"Choose a .CPP file" : g_app.config.selectedSourcePath.c_str());
     g_app.responseExpanded = false;
     ApplyOverlayLayout(false, true);
     SetForegroundWindow(g_app.overlay);
@@ -549,19 +587,16 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     WNDCLASSW settingsClass = overlayClass; settingsClass.lpfnWndProc = SettingsProc; settingsClass.lpszClassName = L"TurboAISettings"; RegisterClassW(&settingsClass);
     g_app.mainWindow = CreateWindowW(L"TurboAIMain", L"TurboAI", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
     g_app.overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"TurboAIOverlay", L"TurboAI", WS_POPUP | WS_BORDER,
-        0, 0, 420, 260, nullptr, nullptr, instance, nullptr);
+        0, 0, 420, 210, nullptr, nullptr, instance, nullptr);
     const turboai::OverlayLayout compactLayout = turboai::CalculateOverlayLayout(false);
-    CreateWindowW(L"STATIC", L"TurboAI", WS_CHILD | WS_VISIBLE, compactLayout.title.x, compactLayout.title.y,
+    HWND titleControl = CreateWindowW(L"STATIC", L"TurboAI", WS_CHILD | WS_VISIBLE, compactLayout.title.x, compactLayout.title.y,
         compactLayout.title.width, compactLayout.title.height, g_app.overlay, reinterpret_cast<HMENU>(kTitle), instance, nullptr);
-    CreateWindowW(L"STATIC", L"Select a .CPP file with Change", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_PATHELLIPSIS,
+    HWND sourceControl = CreateWindowW(L"STATIC", L"Choose a .CPP file", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_PATHELLIPSIS,
         compactLayout.sourcePath.x, compactLayout.sourcePath.y, compactLayout.sourcePath.width, compactLayout.sourcePath.height,
         g_app.overlay, reinterpret_cast<HMENU>(kSourceInfo), instance, nullptr);
-    CreateWindowW(L"BUTTON", L"Change", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.changeSource.x,
-        compactLayout.changeSource.y, compactLayout.changeSource.width, compactLayout.changeSource.height,
-        g_app.overlay, reinterpret_cast<HMENU>(kChooseFile), instance, nullptr);
-    CreateWindowW(L"BUTTON", L"Settings", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.settings.x,
-        compactLayout.settings.y, compactLayout.settings.width, compactLayout.settings.height,
-        g_app.overlay, reinterpret_cast<HMENU>(kOpenSettings), instance, nullptr);
+    SetWindowSubclass(titleControl, HeaderStaticSubclassProc, kTitle, 0);
+    SetWindowSubclass(sourceControl, HeaderStaticSubclassProc, kSourceInfo, 0);
+    CreateHeaderToolbar(g_app.overlay, compactLayout.headerTools);
     HWND modeControl = CreateWindowW(WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
         compactLayout.mode.x, compactLayout.mode.y, compactLayout.mode.width, compactLayout.mode.height,
         g_app.overlay, reinterpret_cast<HMENU>(kMode), instance, nullptr);
@@ -569,26 +604,26 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     ComboBox_AddString(modeControl, L"Fix");
     ComboBox_SetCurSel(modeControl, 0);
     HWND promptControl = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
-        ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL, compactLayout.prompt.x,
+        ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL, compactLayout.prompt.x,
         compactLayout.prompt.y, compactLayout.prompt.width, compactLayout.prompt.height, g_app.overlay,
         reinterpret_cast<HMENU>(kPrompt), instance, nullptr);
-    CreateWindowW(L"BUTTON", L"Send", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, compactLayout.send.x,
+    CreateWindowW(L"BUTTON", L">", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, compactLayout.send.x,
         compactLayout.send.y, compactLayout.send.width, compactLayout.send.height, g_app.overlay,
         reinterpret_cast<HMENU>(kSend), instance, nullptr);
-    CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.cancel.x,
+    CreateWindowW(L"BUTTON", L"x", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.cancel.x,
         compactLayout.cancel.y, compactLayout.cancel.width, compactLayout.cancel.height, g_app.overlay,
         reinterpret_cast<HMENU>(kCancel), instance, nullptr);
     CreateWindowW(L"STATIC", L"Turbo response", WS_CHILD | WS_VISIBLE, compactLayout.responseCaption.x,
         compactLayout.responseCaption.y, compactLayout.responseCaption.width, compactLayout.responseCaption.height,
         g_app.overlay, reinterpret_cast<HMENU>(kResponseCaption), instance, nullptr);
-    CreateWindowW(L"BUTTON", L"Expand", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.expand.x,
+    CreateWindowW(L"BUTTON", L"+", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.expand.x,
         compactLayout.expand.y, compactLayout.expand.width, compactLayout.expand.height, g_app.overlay,
         reinterpret_cast<HMENU>(kExpand), instance, nullptr);
     HWND responseControl = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE |
-        ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL | ES_READONLY, compactLayout.response.x,
+        ES_AUTOVSCROLL | WS_VSCROLL | ES_READONLY, compactLayout.response.x,
         compactLayout.response.y, compactLayout.response.width, compactLayout.response.height, g_app.overlay,
         reinterpret_cast<HMENU>(kResponse), instance, nullptr);
-    CreateWindowW(L"STATIC", L"Ready.", WS_CHILD | WS_VISIBLE | SS_LEFT, compactLayout.status.x,
+    CreateWindowW(L"STATIC", L"Ready.", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS, compactLayout.status.x,
         compactLayout.status.y, compactLayout.status.width, compactLayout.status.height, g_app.overlay,
         reinterpret_cast<HMENU>(kStatus), instance, nullptr);
     g_app.codeFont = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,

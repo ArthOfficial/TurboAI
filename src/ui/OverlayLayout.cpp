@@ -7,7 +7,7 @@ OverlayLayout CalculateOverlayLayout(bool expanded) {
     layout.width = 420;
     layout.expandedResponseHeight = 210;
     layout.title = {10, 8, 50, 20};
-    layout.sourcePath = {64, 8, 195, 20};
+    layout.sourcePath = {64, 8, 275, 20};
     layout.headerTools = {348, 5, 62, 24};
     layout.responseCaption = {10, 35, 170, 18};
     layout.expand = {376, 32, 34, 20};
