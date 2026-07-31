@@ -4,6 +4,7 @@
 #include "hotkey/Hotkey.h"
 #include "logging/Logger.h"
 #include "source/SourceDocument.h"
+#include "ui/OverlayLayout.h"
 #include "ui/OverlayPlacement.h"
 
 #include <windows.h>
@@ -27,6 +28,7 @@ const int kMode = 10, kPrompt = 11, kSend = 12, kOpenSettings = 13, kCancel = 14
 const int kResponse = 16, kSourceInfo = 17, kChooseFile = 18;
 const int kApiKey = 20, kModel = 21, kSourcePath = 22, kBrowse = 23, kOverlayKey = 24, kSettingsKey = 25;
 const int kCompatibility = 26, kSaveSettings = 27;
+const int kTitle = 28, kResponseCaption = 29, kExpand = 30;
 
 struct AiResponse {
     bool ok = false;
@@ -51,6 +53,8 @@ struct Application {
     UINT showOverlayMessage = 0;
     std::atomic<bool> cancelled{false};
     std::thread worker;
+    bool responseExpanded = false;
+    HFONT codeFont = nullptr;
 };
 
 Application g_app;
@@ -347,6 +351,53 @@ void ChooseOverlaySource() {
     Log(L"Selected source file changed from the Turbo panel.");
 }
 
+RECT OverlayWorkingArea() {
+    MONITORINFO monitor = {};
+    monitor.cbSize = sizeof(monitor);
+    if (GetMonitorInfoW(MonitorFromWindow(g_app.overlay, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        return monitor.rcWork;
+    }
+    Log(L"GetMonitorInfo failed: " + SystemError(GetLastError()));
+    RECT fallback = {};
+    fallback.right = GetSystemMetrics(SM_CXSCREEN);
+    fallback.bottom = GetSystemMetrics(SM_CYSCREEN);
+    return fallback;
+}
+
+void MoveOverlayControl(int id, const turboai::OverlayRect& bounds) {
+    HWND control = GetDlgItem(g_app.overlay, id);
+    if (control) MoveWindow(control, bounds.x, bounds.y, bounds.width, bounds.height, TRUE);
+}
+
+void ApplyOverlayLayout(bool expanded, bool showWindow) {
+    const turboai::OverlayLayout layout = turboai::CalculateOverlayLayout(expanded);
+    const turboai::OverlayPosition position = turboai::CalculateOverlayPosition(
+        OverlayWorkingArea(), layout.width, layout.height);
+    const UINT flags = SWP_NOACTIVATE | (showWindow ? SWP_SHOWWINDOW : 0);
+    if (!SetWindowPos(g_app.overlay, HWND_TOPMOST, position.x, position.y,
+                       layout.width, layout.height, flags)) {
+        Log(L"SetWindowPos failed: " + SystemError(GetLastError()));
+    }
+    MoveOverlayControl(kTitle, layout.title);
+    MoveOverlayControl(kSourceInfo, layout.sourcePath);
+    MoveOverlayControl(kChooseFile, layout.changeSource);
+    MoveOverlayControl(kOpenSettings, layout.settings);
+    MoveOverlayControl(kResponseCaption, layout.responseCaption);
+    MoveOverlayControl(kExpand, layout.expand);
+    MoveOverlayControl(kResponse, layout.response);
+    MoveOverlayControl(kPrompt, layout.prompt);
+    MoveOverlayControl(kMode, layout.mode);
+    MoveOverlayControl(kSend, layout.send);
+    MoveOverlayControl(kCancel, layout.cancel);
+    MoveOverlayControl(kStatus, layout.status);
+    SetWindowTextW(GetDlgItem(g_app.overlay, kExpand), expanded ? L"Collapse" : L"Expand");
+}
+
+void SetOverlayResponseExpanded(bool expanded) {
+    g_app.responseExpanded = expanded;
+    ApplyOverlayLayout(expanded, IsWindowVisible(g_app.overlay) != FALSE);
+}
+
 LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     if (message == WM_COMMAND) {
         const int id = LOWORD(wParam);
@@ -354,6 +405,7 @@ LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lP
         else if (id == kOpenSettings) ShowSettings();
         else if (id == kCancel) CancelRequest();
         else if (id == kChooseFile) ChooseOverlaySource();
+        else if (id == kExpand) SetOverlayResponseExpanded(!g_app.responseExpanded);
         return 0;
     }
     if (message == WM_KEYDOWN && wParam == VK_ESCAPE) { HideOverlay(); return 0; }
@@ -362,26 +414,13 @@ LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lP
 
 void ShowOverlay() {
     SetWindowTextW(GetDlgItem(g_app.overlay, kSourceInfo), g_app.config.selectedSourcePath.empty() ?
-        L"Select a .CPP file with File..." : g_app.config.selectedSourcePath.c_str());
-    MONITORINFO monitor = {};
-    monitor.cbSize = sizeof(monitor);
-    if (!GetMonitorInfoW(MonitorFromWindow(g_app.overlay, MONITOR_DEFAULTTONEAREST), &monitor)) {
-        Log(L"GetMonitorInfo failed: " + SystemError(GetLastError()));
-        monitor.rcWork.left = 0;
-        monitor.rcWork.top = 0;
-        monitor.rcWork.right = GetSystemMetrics(SM_CXSCREEN);
-        monitor.rcWork.bottom = GetSystemMetrics(SM_CYSCREEN);
-    }
-    const int width = 460, height = 410;
-    const turboai::OverlayPosition position = turboai::CalculateOverlayPosition(monitor.rcWork, width, height);
-    if (!SetWindowPos(g_app.overlay, HWND_TOPMOST, position.x, position.y, width, height, SWP_SHOWWINDOW)) {
-        Log(L"SetWindowPos failed: " + SystemError(GetLastError()));
-        return;
-    }
+        L"Select a .CPP file with Change" : g_app.config.selectedSourcePath.c_str());
+    g_app.responseExpanded = false;
+    ApplyOverlayLayout(false, true);
     SetForegroundWindow(g_app.overlay);
     SetFocus(GetDlgItem(g_app.overlay, kPrompt));
-    Log(L"Overlay shown at x=" + std::to_wstring(position.x) + L", y=" + std::to_wstring(position.y) +
-        L"; visible=" + (IsWindowVisible(g_app.overlay) ? L"yes" : L"no") + L".");
+    Log(std::wstring(L"Overlay shown in compact mode; visible=") +
+        (IsWindowVisible(g_app.overlay) ? L"yes" : L"no") + L".");
 }
 
 void SaveSettings() {
@@ -403,7 +442,7 @@ void SaveSettings() {
         return;
     }
     SetDlgItemTextW(g_app.overlay, kSourceInfo, g_app.config.selectedSourcePath.empty() ?
-        L"Select a .CPP file with File..." : g_app.config.selectedSourcePath.c_str());
+        L"Select a .CPP file with Change" : g_app.config.selectedSourcePath.c_str());
     const bool registered = RegisterKeys();
     ShowWindow(g_app.settings, SW_HIDE); SetStatus(L"Settings saved.");
     if (!registered) SetStatus(L"Settings saved. Open panel works, but another app is using one of the hotkeys.");
@@ -476,7 +515,14 @@ LRESULT CALLBACK MainProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
         Log(response->ok ? L"Turbo request completed." : L"Turbo request finished with an error.");
         delete response; return 0;
     }
-    if (message == WM_DESTROY) { Log(L"Application closing."); g_app.cancelled.store(true); if (g_app.worker.joinable()) g_app.worker.join(); PostQuitMessage(0); return 0; }
+    if (message == WM_DESTROY) {
+        Log(L"Application closing.");
+        g_app.cancelled.store(true);
+        if (g_app.worker.joinable()) g_app.worker.join();
+        if (g_app.codeFont) DeleteObject(g_app.codeFont);
+        PostQuitMessage(0);
+        return 0;
+    }
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
@@ -503,32 +549,54 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     WNDCLASSW settingsClass = overlayClass; settingsClass.lpfnWndProc = SettingsProc; settingsClass.lpszClassName = L"TurboAISettings"; RegisterClassW(&settingsClass);
     g_app.mainWindow = CreateWindowW(L"TurboAIMain", L"TurboAI", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
     g_app.overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"TurboAIOverlay", L"TurboAI", WS_POPUP | WS_BORDER,
-        0, 0, 460, 410, nullptr, nullptr, instance, nullptr);
-    CreateWindowW(L"STATIC", L"Turbo", WS_CHILD | WS_VISIBLE, 14, 10, 70, 20, g_app.overlay, nullptr, instance, nullptr);
-    CreateWindowW(L"STATIC", L"Select a .CPP file with File...", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
-        14, 34, 285, 20, g_app.overlay, reinterpret_cast<HMENU>(kSourceInfo), instance, nullptr);
-    CreateWindowW(L"BUTTON", L"File...", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 308, 30, 62, 24,
+        0, 0, 420, 260, nullptr, nullptr, instance, nullptr);
+    const turboai::OverlayLayout compactLayout = turboai::CalculateOverlayLayout(false);
+    CreateWindowW(L"STATIC", L"TurboAI", WS_CHILD | WS_VISIBLE, compactLayout.title.x, compactLayout.title.y,
+        compactLayout.title.width, compactLayout.title.height, g_app.overlay, reinterpret_cast<HMENU>(kTitle), instance, nullptr);
+    CreateWindowW(L"STATIC", L"Select a .CPP file with Change", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_PATHELLIPSIS,
+        compactLayout.sourcePath.x, compactLayout.sourcePath.y, compactLayout.sourcePath.width, compactLayout.sourcePath.height,
+        g_app.overlay, reinterpret_cast<HMENU>(kSourceInfo), instance, nullptr);
+    CreateWindowW(L"BUTTON", L"Change", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.changeSource.x,
+        compactLayout.changeSource.y, compactLayout.changeSource.width, compactLayout.changeSource.height,
         g_app.overlay, reinterpret_cast<HMENU>(kChooseFile), instance, nullptr);
-    CreateWindowW(L"BUTTON", L"Settings", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 377, 30, 68, 24,
+    CreateWindowW(L"BUTTON", L"Settings", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.settings.x,
+        compactLayout.settings.y, compactLayout.settings.width, compactLayout.settings.height,
         g_app.overlay, reinterpret_cast<HMENU>(kOpenSettings), instance, nullptr);
-    CreateWindowW(L"STATIC", L"Mode", WS_CHILD | WS_VISIBLE, 14, 65, 38, 20, g_app.overlay, nullptr, instance, nullptr);
     HWND modeControl = CreateWindowW(WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        54, 62, 120, 100, g_app.overlay, reinterpret_cast<HMENU>(kMode), instance, nullptr);
+        compactLayout.mode.x, compactLayout.mode.y, compactLayout.mode.width, compactLayout.mode.height,
+        g_app.overlay, reinterpret_cast<HMENU>(kMode), instance, nullptr);
     ComboBox_AddString(modeControl, L"Plan");
     ComboBox_AddString(modeControl, L"Fix");
     ComboBox_SetCurSel(modeControl, 0);
-    CreateWindowW(L"STATIC", L"Request", WS_CHILD | WS_VISIBLE, 14, 94, 70, 20, g_app.overlay, nullptr, instance, nullptr);
-    CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL,
-        14, 114, 430, 58, g_app.overlay, reinterpret_cast<HMENU>(kPrompt), instance, nullptr);
-    CreateWindowW(L"BUTTON", L"Send", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 14, 181, 80, 27,
-        g_app.overlay, reinterpret_cast<HMENU>(kSend), instance, nullptr);
-    CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 104, 181, 80, 27,
-        g_app.overlay, reinterpret_cast<HMENU>(kCancel), instance, nullptr);
-    CreateWindowW(L"STATIC", L"Turbo response", WS_CHILD | WS_VISIBLE, 14, 218, 120, 20, g_app.overlay, nullptr, instance, nullptr);
-    CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_READONLY,
-        14, 238, 430, 112, g_app.overlay, reinterpret_cast<HMENU>(kResponse), instance, nullptr);
-    CreateWindowW(L"STATIC", L"Ready.", WS_CHILD | WS_VISIBLE | SS_LEFT, 14, 360, 430, 35,
-        g_app.overlay, reinterpret_cast<HMENU>(kStatus), instance, nullptr);
+    HWND promptControl = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+        ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL, compactLayout.prompt.x,
+        compactLayout.prompt.y, compactLayout.prompt.width, compactLayout.prompt.height, g_app.overlay,
+        reinterpret_cast<HMENU>(kPrompt), instance, nullptr);
+    CreateWindowW(L"BUTTON", L"Send", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, compactLayout.send.x,
+        compactLayout.send.y, compactLayout.send.width, compactLayout.send.height, g_app.overlay,
+        reinterpret_cast<HMENU>(kSend), instance, nullptr);
+    CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.cancel.x,
+        compactLayout.cancel.y, compactLayout.cancel.width, compactLayout.cancel.height, g_app.overlay,
+        reinterpret_cast<HMENU>(kCancel), instance, nullptr);
+    CreateWindowW(L"STATIC", L"Turbo response", WS_CHILD | WS_VISIBLE, compactLayout.responseCaption.x,
+        compactLayout.responseCaption.y, compactLayout.responseCaption.width, compactLayout.responseCaption.height,
+        g_app.overlay, reinterpret_cast<HMENU>(kResponseCaption), instance, nullptr);
+    CreateWindowW(L"BUTTON", L"Expand", WS_CHILD | WS_VISIBLE | WS_TABSTOP, compactLayout.expand.x,
+        compactLayout.expand.y, compactLayout.expand.width, compactLayout.expand.height, g_app.overlay,
+        reinterpret_cast<HMENU>(kExpand), instance, nullptr);
+    HWND responseControl = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE |
+        ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL | ES_READONLY, compactLayout.response.x,
+        compactLayout.response.y, compactLayout.response.width, compactLayout.response.height, g_app.overlay,
+        reinterpret_cast<HMENU>(kResponse), instance, nullptr);
+    CreateWindowW(L"STATIC", L"Ready.", WS_CHILD | WS_VISIBLE | SS_LEFT, compactLayout.status.x,
+        compactLayout.status.y, compactLayout.status.width, compactLayout.status.height, g_app.overlay,
+        reinterpret_cast<HMENU>(kStatus), instance, nullptr);
+    g_app.codeFont = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    if (g_app.codeFont) {
+        SendMessageW(promptControl, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.codeFont), TRUE);
+        SendMessageW(responseControl, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.codeFont), TRUE);
+    }
     const bool hotkeysRegistered = RegisterKeys();
     if (!hotkeysRegistered) {
         Log(L"Startup did not complete because global hotkeys were unavailable.");
@@ -539,7 +607,17 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         MessageBoxW(nullptr, L"TurboAI started successfully.\n\nPress Ctrl+Alt+W to show or hide Turbo.\nPress Ctrl+Alt+S for Settings.",
                     L"TurboAI", MB_OK | MB_ICONINFORMATION);
     }
-    MSG message; while (GetMessageW(&message, nullptr, 0, 0) > 0) { TranslateMessage(&message); DispatchMessageW(&message); }
+    MSG message;
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE &&
+            g_app.overlay && IsWindowVisible(g_app.overlay) &&
+            (message.hwnd == g_app.overlay || IsChild(g_app.overlay, message.hwnd))) {
+            HideOverlay();
+            continue;
+        }
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
     if (g_app.instanceMutex) CloseHandle(g_app.instanceMutex);
     return 0;
 }
