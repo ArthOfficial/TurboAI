@@ -21,6 +21,19 @@ TEST(GeminiProtocol, DecodesUnicodeEscapesInCode) {
     ASSERT_TRUE(reply.text.find("u003c") == std::string::npos);
 }
 
+TEST(GeminiProtocol, PreservesEveryEscapedCodeCharacterAndIndentation) {
+    const std::string body = R"json({"candidates":[{"content":{"parts":[{"text":"TURBO_DESTINATION: COMMENT\n#include\u003ciostream.h\u003e\n#include\u003cconio.h\u003e\nvoid main()\n{\n\tclrscr();\n\tint input = 5;\n\tint\u0026 value = input;\n\tcin \u003e\u003e value;\n\tif (value \u0026\u0026 value \u003e 0)\n\t{\n\t\tcout \u003c\u003c \"C:\\\\Turbo\"; \/\/ comment\n\t}\n}"}]}}]})json";
+    const turboai::GeminiReply reply = turboai::ParseGeminiReply(body);
+    ASSERT_TRUE(reply.valid);
+    ASSERT_TRUE(reply.text.find("#include<iostream.h>") == 0);
+    ASSERT_TRUE(reply.text.find("int& value = input;") != std::string::npos);
+    ASSERT_TRUE(reply.text.find("cin >> value;") != std::string::npos);
+    ASSERT_TRUE(reply.text.find("value && value > 0") != std::string::npos);
+    ASSERT_TRUE(reply.text.find("cout << \"C:\\\\Turbo\"; // comment") != std::string::npos);
+    ASSERT_TRUE(reply.text.find("\n\tclrscr();") != std::string::npos);
+    ASSERT_TRUE(reply.text.find("\n\t\tcout") != std::string::npos);
+}
+
 TEST(GeminiProtocol, KeepsOnlyTurboCodeFromMarkdownReply) {
     const turboai::GeminiReply reply = turboai::InterpretTurboText(
         "TURBO_DESTINATION: COMMENT\nHere is the code:\n```cpp\n#include<iostream.h>\n#include<conio.h>\nvoid main()\n{\nclrscr();\n}\n```\nExtra words");

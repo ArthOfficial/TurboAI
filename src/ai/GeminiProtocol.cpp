@@ -157,8 +157,17 @@ bool ExtractTurboProgram(const std::string& reply, std::string& program, std::ws
     }
 
     const std::string requiredStart =
-        "#include<iostream.h>\n#include<conio.h>\nvoid main()\n{\nclrscr();";
+        "#include<iostream.h>\n#include<conio.h>\nvoid main()\n{";
     if (code.compare(0, requiredStart.size(), requiredStart) != 0) {
+        error = L"Turbo did not return a simple Turbo C++ program starting with iostream.h, conio.h, void main(), and clrscr().";
+        return false;
+    }
+    std::size_t clrscrPosition = requiredStart.size();
+    while (clrscrPosition < code.size() &&
+           (code[clrscrPosition] == ' ' || code[clrscrPosition] == '\t' || code[clrscrPosition] == '\n')) {
+        ++clrscrPosition;
+    }
+    if (code.compare(clrscrPosition, 9, "clrscr();") != 0) {
         error = L"Turbo did not return a simple Turbo C++ program starting with iostream.h, conio.h, void main(), and clrscr().";
         return false;
     }
