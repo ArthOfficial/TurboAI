@@ -2,6 +2,7 @@
 /out/
 /dist/
 /updatedapp/
+/morecompact/
 /TurboAI.ini
 /TurboAI.log
 *.turboai-*.bak
