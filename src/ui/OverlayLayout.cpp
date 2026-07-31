@@ -4,32 +4,32 @@ namespace turboai {
 
 OverlayLayout CalculateOverlayLayout(bool expanded) {
     OverlayLayout layout = {};
-    layout.width = 420;
+    layout.width = 360;
     layout.expandedResponseHeight = 210;
-    layout.title = {10, 8, 50, 20};
-    layout.sourcePath = {64, 8, 275, 20};
-    layout.headerTools = {348, 5, 62, 24};
-    layout.responseCaption = {10, 35, 170, 18};
-    layout.expand = {376, 32, 34, 20};
+    layout.title = {8, 4, 48, 20};
+    layout.sourcePath = {60, 4, 230, 20};
+    layout.headerTools = {300, 2, 52, 24};
+    layout.responseCaption = {8, 28, 150, 18};
+    layout.expand = {326, 26, 26, 20};
 
     if (expanded) {
-        layout.height = 400;
-        layout.response = {10, 57, 400, 210};
-        layout.prompt = {10, 275, 400, 35};
-        layout.mode = {10, 318, 102, 100};
-        layout.send = {244, 318, 80, 24};
-        layout.cancel = {328, 318, 82, 24};
-        layout.status = {10, 349, 400, 40};
+        layout.height = 340;
+        layout.response = {8, 47, 344, 210};
+        layout.prompt = {8, 264, 344, 28};
+        layout.status = {8, 300, 104, 20};
+        layout.mode = {116, 299, 76, 100};
+        layout.send = {296, 299, 26, 24};
+        layout.cancel = {326, 299, 26, 24};
         return layout;
     }
 
-    layout.height = 210;
-    layout.response = {10, 57, 400, 45};
-    layout.prompt = {10, 110, 400, 28};
-    layout.mode = {10, 146, 102, 100};
-    layout.send = {332, 146, 36, 24};
-    layout.cancel = {374, 146, 36, 24};
-    layout.status = {10, 178, 400, 20};
+    layout.height = 150;
+    layout.response = {8, 47, 344, 34};
+    layout.prompt = {8, 87, 344, 23};
+    layout.status = {8, 116, 104, 20};
+    layout.mode = {116, 115, 76, 100};
+    layout.send = {296, 115, 26, 24};
+    layout.cancel = {326, 115, 26, 24};
     return layout;
 }
 
