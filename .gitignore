@@ -1,6 +1,7 @@
 /.vs/
 /out/
 /dist/
+/updatedapp/
 /TurboAI.ini
 /TurboAI.log
 *.turboai-*.bak
