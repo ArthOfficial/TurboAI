@@ -38,8 +38,10 @@ always places TurboAI at the default bottom-right location.
 
 ## Text and errors
 
-Request and response controls retain their existing fixed-width font and
-horizontal/vertical non-wrapping scrolling. Long status messages may be
+Request and response controls retain their fixed-width font and vertical
+up/down scrolling. Their horizontal scrollbars are removed, so long displayed
+code lines wrap visually instead of requiring left/right scrolling; the text
+itself, tabs, and indentation are not changed. Long status messages may be
 ellipsized in the compact 20-pixel status line; the full details remain in the
 response control and `TurboAI.log`.
 
@@ -48,6 +50,6 @@ response control and `TurboAI.log`.
 Tests will update compact geometry expectations while preserving the existing
 expanded height. Manual checks will confirm default bottom-right reset,
 dragging from the heading/path area, open-folder and settings commands, plus
-and minus expansion, scrollbars, Escape, and existing global hotkeys. The
+and minus expansion, vertical-only scrolling, Escape, and existing global hotkeys. The
 updated `updatedapp` folder will be rebuilt and its EXE, ZIP, setup, and ZIP
 contents verified.
