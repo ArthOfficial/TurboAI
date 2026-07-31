@@ -21,6 +21,7 @@ add_executable(turboai_tests
     src/ai/GeminiProtocol.cpp
     src/hotkey/Hotkey.cpp
     src/logging/Logger.cpp
+    src/ui/OverlayLayout.cpp
     src/ui/OverlayPlacement.cpp
     src/source/SourceDocument.cpp
     tests/TestHarness.cpp
@@ -30,6 +31,7 @@ add_executable(turboai_tests
     tests/source_document_tests.cpp
     tests/hotkey_tests.cpp
     tests/logger_tests.cpp
+    tests/overlay_layout_tests.cpp
     tests/overlay_placement_tests.cpp
 )
 
@@ -44,6 +46,7 @@ add_executable(TurboAI WIN32
     src/config/ConfigStore.cpp
     src/hotkey/Hotkey.cpp
     src/logging/Logger.cpp
+    src/ui/OverlayLayout.cpp
     src/ui/OverlayPlacement.cpp
     src/source/SourceDocument.cpp
 )
