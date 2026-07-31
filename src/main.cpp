@@ -30,6 +30,9 @@ const int kApiKey = 20, kModel = 21, kSourcePath = 22, kBrowse = 23, kOverlayKey
 const int kCompatibility = 26, kSaveSettings = 27;
 const int kTitle = 28, kResponseCaption = 29, kExpand = 30;
 const int kHeaderToolbar = 31;
+const COLORREF kOverlayBackground = RGB(43, 46, 51);
+const COLORREF kEditBackground = RGB(34, 37, 42);
+const COLORREF kOverlayText = RGB(222, 225, 230);
 
 struct AiResponse {
     bool ok = false;
@@ -56,6 +59,8 @@ struct Application {
     std::thread worker;
     bool responseExpanded = false;
     HFONT codeFont = nullptr;
+    HBRUSH overlayBrush = nullptr;
+    HBRUSH editBrush = nullptr;
 };
 
 Application g_app;
@@ -404,11 +409,14 @@ void ApplyOverlayLayout(bool expanded, bool showWindow) {
     const turboai::OverlayLayout layout = turboai::CalculateOverlayLayout(expanded);
     const turboai::OverlayPosition position = turboai::CalculateOverlayPosition(
         OverlayWorkingArea(), layout.width, layout.height);
-    const UINT flags = SWP_NOACTIVATE | (showWindow ? SWP_SHOWWINDOW : 0);
+    UINT flags = SWP_NOOWNERZORDER;
+    if (showWindow) flags |= SWP_SHOWWINDOW;
+    else flags |= SWP_NOACTIVATE;
     if (!SetWindowPos(g_app.overlay, HWND_TOPMOST, position.x, position.y,
                        layout.width, layout.height, flags)) {
         Log(L"SetWindowPos failed: " + SystemError(GetLastError()));
     }
+    if (showWindow) BringWindowToTop(g_app.overlay);
     MoveOverlayControl(kTitle, layout.title);
     MoveOverlayControl(kSourceInfo, layout.sourcePath);
     MoveOverlayControl(kHeaderToolbar, layout.headerTools);
@@ -429,6 +437,18 @@ void SetOverlayResponseExpanded(bool expanded) {
 }
 
 LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORBTN) {
+        HDC deviceContext = reinterpret_cast<HDC>(wParam);
+        SetTextColor(deviceContext, kOverlayText);
+        SetBkColor(deviceContext, kOverlayBackground);
+        return reinterpret_cast<LRESULT>(g_app.overlayBrush);
+    }
+    if (message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX) {
+        HDC deviceContext = reinterpret_cast<HDC>(wParam);
+        SetTextColor(deviceContext, kOverlayText);
+        SetBkColor(deviceContext, kEditBackground);
+        return reinterpret_cast<LRESULT>(g_app.editBrush);
+    }
     if (message == WM_NCHITTEST) {
         POINT point = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         ScreenToClient(window, &point);
@@ -455,7 +475,8 @@ void ShowOverlay() {
         L"Choose a .CPP file" : g_app.config.selectedSourcePath.c_str());
     g_app.responseExpanded = false;
     ApplyOverlayLayout(false, true);
-    SetForegroundWindow(g_app.overlay);
+    BringWindowToTop(g_app.overlay);
+    if (!SetForegroundWindow(g_app.overlay)) Log(L"SetForegroundWindow did not activate the overlay.");
     SetFocus(GetDlgItem(g_app.overlay, kPrompt));
     Log(std::wstring(L"Overlay shown in compact mode; visible=") +
         (IsWindowVisible(g_app.overlay) ? L"yes" : L"no") + L".");
@@ -558,6 +579,8 @@ LRESULT CALLBACK MainProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
         g_app.cancelled.store(true);
         if (g_app.worker.joinable()) g_app.worker.join();
         if (g_app.codeFont) DeleteObject(g_app.codeFont);
+        if (g_app.editBrush) DeleteObject(g_app.editBrush);
+        if (g_app.overlayBrush) DeleteObject(g_app.overlayBrush);
         PostQuitMessage(0);
         return 0;
     }
@@ -582,12 +605,15 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_app.config = turboai::ConfigStore(g_app.iniPath).Load();
     Log(g_app.config.apiKey.empty() ? L"Configuration loaded: API key is not set." : L"Configuration loaded: API key is set.");
     INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES}; InitCommonControlsEx(&controls);
+    g_app.overlayBrush = CreateSolidBrush(kOverlayBackground);
+    g_app.editBrush = CreateSolidBrush(kEditBackground);
     WNDCLASSW mainClass = {}; mainClass.hInstance = instance; mainClass.lpfnWndProc = MainProc; mainClass.lpszClassName = L"TurboAIMain"; RegisterClassW(&mainClass);
-    WNDCLASSW overlayClass = {}; overlayClass.hInstance = instance; overlayClass.lpfnWndProc = OverlayProc; overlayClass.hCursor = LoadCursor(nullptr, IDC_ARROW); overlayClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1); overlayClass.lpszClassName = L"TurboAIOverlay"; RegisterClassW(&overlayClass);
+    WNDCLASSW overlayClass = {}; overlayClass.hInstance = instance; overlayClass.lpfnWndProc = OverlayProc; overlayClass.hCursor = LoadCursor(nullptr, IDC_ARROW); overlayClass.hbrBackground = g_app.overlayBrush; overlayClass.lpszClassName = L"TurboAIOverlay"; RegisterClassW(&overlayClass);
     WNDCLASSW settingsClass = overlayClass; settingsClass.lpfnWndProc = SettingsProc; settingsClass.lpszClassName = L"TurboAISettings"; RegisterClassW(&settingsClass);
     g_app.mainWindow = CreateWindowW(L"TurboAIMain", L"TurboAI", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
-    g_app.overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"TurboAIOverlay", L"TurboAI", WS_POPUP | WS_BORDER,
-        0, 0, 420, 210, nullptr, nullptr, instance, nullptr);
+    g_app.overlay = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW | WS_EX_LAYERED, L"TurboAIOverlay", L"TurboAI", WS_POPUP | WS_BORDER,
+        0, 0, 360, 150, nullptr, nullptr, instance, nullptr);
+    SetLayeredWindowAttributes(g_app.overlay, 0, 232, LWA_ALPHA);
     const turboai::OverlayLayout compactLayout = turboai::CalculateOverlayLayout(false);
     HWND titleControl = CreateWindowW(L"STATIC", L"TurboAI", WS_CHILD | WS_VISIBLE, compactLayout.title.x, compactLayout.title.y,
         compactLayout.title.width, compactLayout.title.height, g_app.overlay, reinterpret_cast<HMENU>(kTitle), instance, nullptr);

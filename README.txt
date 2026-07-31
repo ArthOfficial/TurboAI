@@ -12,7 +12,10 @@ Portable use
 5. Choose the current main .CPP file in Settings or with the folder icon in Turbo.
 6. Press Ctrl+Alt+W to show or hide the right-side Turbo panel.
 
-Turbo always opens in a very small compact layout for easy focus on your editor.
+Turbo always opens in a very small dark translucent compact layout for easy
+focus on your editor. It is raised and activated above normal Turbo C++ windows
+when you press Ctrl+Alt+W. A true DOS or exclusive full-screen Turbo C++ host
+can still cover normal Windows overlays.
 Use the + button above the response only when you need more reading space; it
 always returns to compact when Turbo opens again. The request and response boxes
 wrap long lines and scroll vertically, so no horizontal scrollbar takes space.
