@@ -2,21 +2,20 @@
 
 #include "ui/OverlayLayout.h"
 
-TEST(OverlayLayout, CompactPanelIsSmallAndContainsEveryControl) {
+TEST(OverlayLayout, CompactPanelIsUltraCompactAndHasNoStatusGap) {
     const turboai::OverlayLayout layout = turboai::CalculateOverlayLayout(false);
     ASSERT_EQ(layout.width, 420);
-    ASSERT_EQ(layout.height, 260);
-    ASSERT_TRUE(layout.response.height < layout.expandedResponseHeight);
-    ASSERT_TRUE(layout.status.y + layout.status.height <= layout.height);
-    ASSERT_TRUE(layout.sourcePath.x > layout.title.x + layout.title.width);
+    ASSERT_EQ(layout.height, 210);
+    ASSERT_EQ(layout.response.height, 45);
+    ASSERT_EQ(layout.status.height, 20);
+    ASSERT_TRUE(layout.status.y + layout.status.height <= layout.height - 10);
+    ASSERT_TRUE(layout.headerTools.x + layout.headerTools.width <= layout.width - 10);
 }
 
-TEST(OverlayLayout, ExpandedPanelOnlyGrowsForTheResponseArea) {
-    const turboai::OverlayLayout compact = turboai::CalculateOverlayLayout(false);
-    const turboai::OverlayLayout expanded = turboai::CalculateOverlayLayout(true);
-    ASSERT_EQ(expanded.width, compact.width);
-    ASSERT_EQ(expanded.response.x, compact.response.x);
-    ASSERT_EQ(expanded.response.width, compact.response.width);
-    ASSERT_TRUE(expanded.response.height > compact.response.height);
-    ASSERT_TRUE(expanded.height > compact.height);
+TEST(OverlayLayout, ExpandedPanelKeepsExistingResponseHeight) {
+    const turboai::OverlayLayout layout = turboai::CalculateOverlayLayout(true);
+    ASSERT_EQ(layout.width, 420);
+    ASSERT_EQ(layout.height, 400);
+    ASSERT_EQ(layout.response.height, 210);
+    ASSERT_EQ(layout.status.height, 40);
 }

@@ -15,8 +15,7 @@ struct OverlayLayout {
     int expandedResponseHeight;
     OverlayRect title;
     OverlayRect sourcePath;
-    OverlayRect changeSource;
-    OverlayRect settings;
+    OverlayRect headerTools;
     OverlayRect responseCaption;
     OverlayRect expand;
     OverlayRect response;
