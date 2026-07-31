@@ -11,6 +11,45 @@ void SkipWhitespace(const std::string& text, std::size_t& cursor) {
     }
 }
 
+bool ReadHexValue(const std::string& text, std::size_t& cursor, unsigned int& value) {
+    if (cursor + 4 > text.size()) {
+        return false;
+    }
+    value = 0;
+    for (int index = 0; index < 4; ++index) {
+        const char character = text[cursor++];
+        value <<= 4;
+        if (character >= '0' && character <= '9') {
+            value += static_cast<unsigned int>(character - '0');
+        } else if (character >= 'a' && character <= 'f') {
+            value += static_cast<unsigned int>(character - 'a' + 10);
+        } else if (character >= 'A' && character <= 'F') {
+            value += static_cast<unsigned int>(character - 'A' + 10);
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+void AppendUtf8(std::string& value, unsigned int codePoint) {
+    if (codePoint <= 0x7F) {
+        value += static_cast<char>(codePoint);
+    } else if (codePoint <= 0x7FF) {
+        value += static_cast<char>(0xC0 | (codePoint >> 6));
+        value += static_cast<char>(0x80 | (codePoint & 0x3F));
+    } else if (codePoint <= 0xFFFF) {
+        value += static_cast<char>(0xE0 | (codePoint >> 12));
+        value += static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F));
+        value += static_cast<char>(0x80 | (codePoint & 0x3F));
+    } else {
+        value += static_cast<char>(0xF0 | (codePoint >> 18));
+        value += static_cast<char>(0x80 | ((codePoint >> 12) & 0x3F));
+        value += static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F));
+        value += static_cast<char>(0x80 | (codePoint & 0x3F));
+    }
+}
+
 bool ReadJsonString(const std::string& text, std::size_t& cursor, std::string& value) {
     SkipWhitespace(text, cursor);
     if (cursor >= text.size() || text[cursor] != '"') {
@@ -32,6 +71,27 @@ bool ReadJsonString(const std::string& text, std::size_t& cursor, std::string& v
             case 'r': value += '\r'; break;
             case 't': value += '\t'; break;
             case '"': case '\\': case '/': value += character; break;
+            case 'u': {
+                unsigned int codePoint = 0;
+                if (!ReadHexValue(text, cursor, codePoint)) {
+                    return false;
+                }
+                if (codePoint >= 0xD800 && codePoint <= 0xDBFF && cursor + 6 <= text.size() &&
+                    text[cursor] == '\\' && text[cursor + 1] == 'u') {
+                    std::size_t lowCursor = cursor + 2;
+                    unsigned int lowSurrogate = 0;
+                    if (ReadHexValue(text, lowCursor, lowSurrogate) && lowSurrogate >= 0xDC00 && lowSurrogate <= 0xDFFF) {
+                        cursor = lowCursor;
+                        codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (lowSurrogate - 0xDC00);
+                    }
+                }
+                if (codePoint >= 0xD800 && codePoint <= 0xDFFF) {
+                    value += '?';
+                } else {
+                    AppendUtf8(value, codePoint);
+                }
+                break;
+            }
             default: value += character; break;
             }
             escaped = false;
@@ -56,6 +116,54 @@ bool ExtractString(const std::string& json, const std::string& key, std::string&
     }
     ++cursor;
     return ReadJsonString(json, cursor, value);
+}
+
+std::string NormalizeLineEndings(const std::string& text) {
+    std::string result;
+    for (std::size_t index = 0; index < text.size(); ++index) {
+        if (text[index] == '\r') {
+            if (index + 1 < text.size() && text[index + 1] == '\n') {
+                ++index;
+            }
+            result += '\n';
+        } else {
+            result += text[index];
+        }
+    }
+    return result;
+}
+
+bool ExtractTurboProgram(const std::string& reply, std::string& program, std::wstring& error) {
+    std::string code = NormalizeLineEndings(reply);
+    const std::size_t openingFence = code.find("```");
+    if (openingFence != std::string::npos) {
+        const std::size_t openingLineEnd = code.find('\n', openingFence);
+        if (openingLineEnd == std::string::npos) {
+            error = L"Turbo returned an incomplete code block.";
+            return false;
+        }
+        const std::size_t closingFence = code.find("```", openingLineEnd + 1);
+        if (closingFence == std::string::npos) {
+            error = L"Turbo returned an incomplete code block.";
+            return false;
+        }
+        code = code.substr(openingLineEnd + 1, closingFence - openingLineEnd - 1);
+    }
+    while (!code.empty() && code[0] == '\n') {
+        code.erase(0, 1);
+    }
+    while (!code.empty() && code[code.size() - 1] == '\n') {
+        code.erase(code.size() - 1);
+    }
+
+    const std::string requiredStart =
+        "#include<iostream.h>\n#include<conio.h>\nvoid main()\n{\nclrscr();";
+    if (code.compare(0, requiredStart.size(), requiredStart) != 0) {
+        error = L"Turbo did not return a simple Turbo C++ program starting with iostream.h, conio.h, void main(), and clrscr().";
+        return false;
+    }
+    program = code;
+    return true;
 }
 
 std::wstring Utf8ToWide(const std::string& text) {
@@ -91,6 +199,12 @@ GeminiReply InterpretTurboText(const std::string& text) {
     if (firstLine == "TURBO_DESTINATION: COMMENT") {
         result.destination = ReplyDestination::Comment;
         result.text = remainder;
+        std::string program;
+        if (!ExtractTurboProgram(remainder, program, result.error)) {
+            result.valid = false;
+            return result;
+        }
+        result.text = program;
     } else if (firstLine == "TURBO_DESTINATION: RESPONSE") {
         result.destination = ReplyDestination::Response;
         result.text = remainder;

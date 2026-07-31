@@ -130,7 +130,7 @@ AiResponse CallGemini(const turboai::AppConfig& config, int mode, const std::str
         ? "You are Turbo. Follow the user's actual request and keep generated code compatible with classic Turbo C++: no C++11 syntax, modern STL, or unsupported headers. "
         : "You are Turbo. Follow the user's actual request and generate compatible C++ when code is requested. ";
     const std::string destinationRule =
-        "Start every reply with exactly one line: TURBO_DESTINATION: COMMENT if the user explicitly asks to create, write, add, fix, edit, or save code in the selected source file; otherwise start with TURBO_DESTINATION: RESPONSE. After that first line, write the normal helpful reply. Do not mention this marker in the reply.";
+        "Start every reply with exactly one line: TURBO_DESTINATION: COMMENT if the user explicitly asks to create, write, add, fix, edit, or save code in the selected source file; otherwise start with TURBO_DESTINATION: RESPONSE. After that first line, write the normal helpful reply. Do not mention this marker in the reply. For COMMENT, return only one complete, simple beginner Turbo C++ program: no explanation, headings, Markdown fences, backticks, or using namespace std. Its first lines must be exactly #include<iostream.h>, then #include<conio.h>, then void main(), then {, then clrscr();.";
     const std::string request = "{\"systemInstruction\":{\"parts\":[{\"text\":\"" + JsonEscape(instruction) +
         JsonEscape(destinationRule) + "\"}]},\"contents\":[{\"parts\":[{\"text\":\"Mode: " + modes[mode] + "\\nUser request: " +
         JsonEscape(prompt) + "\\nSource file:\\n" + JsonEscape(source) +
@@ -458,6 +458,7 @@ LRESULT CALLBACK MainProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
         if (response->cancelled) {
             SetStatus(L"Cancelled. The source file was not changed.");
         } else if (!response->ok) {
+            if (!response->text.empty()) SetDlgItemTextW(g_app.overlay, kResponse, turboai::FromUtf8(response->text).c_str());
             SetStatus(response->message.empty() ? L"Request failed." : response->message);
         } else {
             SetDlgItemTextW(g_app.overlay, kResponse, turboai::FromUtf8(response->text).c_str());

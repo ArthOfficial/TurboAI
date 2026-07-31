@@ -5,11 +5,34 @@
 TEST(GeminiProtocol, ReadsNormalCandidateAndCommentMarker) {
     const std::string body =
         "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":"
-        "\"TURBO_DESTINATION: COMMENT\\ncout << 1;\"}]}}]}";
+        "\"TURBO_DESTINATION: COMMENT\\n#include<iostream.h>\\n#include<conio.h>\\nvoid main()\\n{\\nclrscr();\\n}\"}]}}]}";
     const turboai::GeminiReply reply = turboai::ParseGeminiReply(body);
     ASSERT_TRUE(reply.valid);
     ASSERT_EQ(reply.destination, turboai::ReplyDestination::Comment);
-    ASSERT_EQ(reply.text, std::string("cout << 1;"));
+    ASSERT_EQ(reply.text, std::string("#include<iostream.h>\n#include<conio.h>\nvoid main()\n{\nclrscr();\n}"));
+}
+
+TEST(GeminiProtocol, DecodesUnicodeEscapesInCode) {
+    const turboai::GeminiReply reply = turboai::ParseGeminiReply(
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":"
+        "\"TURBO_DESTINATION: COMMENT\\n#include\\u003ciostream.h\\u003e\\n#include\\u003cconio.h\\u003e\\nvoid main()\\n{\\nclrscr();\\n}\"}]}}]}");
+    ASSERT_TRUE(reply.valid);
+    ASSERT_TRUE(reply.text.find("#include<iostream.h>") == 0);
+    ASSERT_TRUE(reply.text.find("u003c") == std::string::npos);
+}
+
+TEST(GeminiProtocol, KeepsOnlyTurboCodeFromMarkdownReply) {
+    const turboai::GeminiReply reply = turboai::InterpretTurboText(
+        "TURBO_DESTINATION: COMMENT\nHere is the code:\n```cpp\n#include<iostream.h>\n#include<conio.h>\nvoid main()\n{\nclrscr();\n}\n```\nExtra words");
+    ASSERT_TRUE(reply.valid);
+    ASSERT_EQ(reply.text, std::string("#include<iostream.h>\n#include<conio.h>\nvoid main()\n{\nclrscr();\n}"));
+}
+
+TEST(GeminiProtocol, RejectsCommentWithoutRequiredTurboProgramStart) {
+    const turboai::GeminiReply reply = turboai::InterpretTurboText(
+        "TURBO_DESTINATION: COMMENT\nHere is an explanation only.");
+    ASSERT_FALSE(reply.valid);
+    ASSERT_TRUE(reply.error.find(L"Turbo C++") != std::wstring::npos);
 }
 
 TEST(GeminiProtocol, DefaultsUnknownMarkerToResponse) {
