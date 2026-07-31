@@ -91,6 +91,7 @@ if ((Get-Item -LiteralPath $setup).Length -eq 0) {
 }
 Remove-Item -LiteralPath $staging -Recurse -Force
 Remove-Item -LiteralPath $sedPath -Force
+Get-ChildItem -LiteralPath $dist -Filter '~TurboAI-Setup*.CAB' -File | Remove-Item -Force
 Write-Output "Created $(Join-Path $dist 'TurboAI-portable.zip')"
 Write-Output "Created $(Join-Path $dist 'TurboAI.exe')"
 Write-Output "Created $setup"
